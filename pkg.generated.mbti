@@ -1,0 +1,42 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Areo-Joe/loop"
+
+// Values
+pub fn analyze_gif(Bytes, threshold? : Double, min_frames? : Int32, sort? : SortOrder) -> LoopAnalysis raise
+
+pub fn find_loops(Bytes, threshold? : Double, min_frames? : Int32, sort? : SortOrder) -> Array[LoopMatch] raise
+
+// Errors
+
+// Types and methods
+pub struct FrameView {
+  width : Int32
+  height : Int32
+  delay_ms : Int32
+  // private fields
+}
+pub fn FrameView::pixel(Self, Int32, Int32) -> Int32
+
+pub struct LoopAnalysis {
+  frame_count : Int32
+  matches : Array[LoopMatch]
+  // private fields
+}
+pub fn LoopAnalysis::export_gif(Self, Int32) -> Bytes raise
+pub fn LoopAnalysis::preview_frames(Self, Int32) -> Array[FrameView] raise
+
+pub struct LoopMatch {
+  start : Int32
+  end : Int32
+  similarity : Double
+  duration_ms : Int64
+}
+
+pub(all) enum SortOrder {
+  Similarity
+  Gap
+}
+
+// Type aliases
+
+// Traits

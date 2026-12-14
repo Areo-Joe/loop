@@ -1,0 +1,110 @@
+///|
+#cfg(any(target="native", target="wasm"))
+async fn main {
+  let result = analyze_input() catch { err => exit_with_error(err) }
+  if result is Some((path, report)) {
+    select_loop(path, report) catch {
+      err => exit_with_error(err)
+    }
+  }
+}
+
+///|
+#cfg(any(target="js", target="wasm-gc"))
+fn main {
+  let result = analyze_input() catch { err => exit_with_error(err) }
+  if result is Some((_, report)) {
+    show_rows(report.matches, 0, report.matches.length())
+  }
+}
+
+///|
+fn[T] exit_with_error(err : Error) -> T {
+  match err {
+    Failure::Failure(message) => eprintln(message)
+    _ => eprintln(err)
+  }
+  @env.exit(1)
+}
+
+///|
+fn analyze_input() -> (String, @lib.LoopAnalysis)? raise {
+  let args = @argparse.Command(
+    "loop",
+    about="查找相似帧对。输入 v 序号 预览循环，输入序号将 GIF 保存到 ~/Pictures/loop/。",
+    flags=[
+      @argparse.FlagArg("list", about="只列出全部候选，直接退出"),
+    ],
+    positionals=[
+      @argparse.PositionArg(
+        "GIF",
+        num_args=@argparse.ValueRange::single(),
+        about="输入 GIF 路径",
+      ),
+    ],
+    options=[
+      @argparse.OptionArg(
+        "sort",
+        default_values=["similarity"],
+        about="降序排列依据，similarity 按相似度，gap 按帧间隔",
+      ),
+      @argparse.OptionArg(
+        "threshold",
+        default_values=["95"],
+        about="最低相似度，含边界（0–100）",
+      ),
+      @argparse.OptionArg(
+        "min-frames",
+        default_values=["1"],
+        about="裁剪后至少保留的帧数",
+      ),
+    ],
+  ).parse()
+  let sort : @lib.SortOrder = match args.values["sort"][0] {
+    "similarity" => Similarity
+    "gap" => Gap
+    _ => raise Failure("--sort 可选 similarity 或 gap")
+  }
+  let threshold = @string.parse_double(args.values["threshold"][0]) catch {
+    _ => raise Failure("--threshold 必须是 0 到 100 之间的数值")
+  }
+  let min_frames = @string.parse_int(args.values["min-frames"][0]) catch {
+    _ => raise Failure("--min-frames 必须是正整数")
+  }
+  let path = args.values["GIF"][0]
+  let data = @fs.read_file_to_bytes(path) catch {
+    @fs.IOError(message) =>
+      raise Failure("无法读取 \{path}（\{message}）")
+  }
+  let report = @lib.analyze_gif(data, threshold~, min_frames~, sort~)
+  println(
+    "共 \{report.frame_count} 帧（帧号 0–\{report.frame_count - 1}）",
+  )
+  if report.matches.is_empty() {
+    println("没有符合条件的帧对。")
+    return None
+  }
+  if args.flags.get_or_default("list", false) {
+    show_rows(report.matches, 0, report.matches.length())
+    return None
+  }
+  Some((path, report))
+}
+
+///|
+fn show_rows(
+  matches : Array[@lib.LoopMatch],
+  start : Int32,
+  end : Int32,
+) -> Unit {
+  println(
+    "序号\t起始帧\t匹配帧\t间隔/帧\t相似度\t时长ms\t保留帧（含两端）",
+  )
+  for i in start..<end {
+    let m = matches[i]
+    let percent = (m.similarity * 100.0).to_int().to_double() / 100.0
+    println(
+      "\{i + 1}\t\{m.start}\t\{m.end}\t\{m.end - m.start}\t\{percent}%\t\{m.duration_ms}\t\{m.start}–\{m.end - 1}",
+    )
+  }
+}

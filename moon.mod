@@ -21,6 +21,11 @@ license = "Apache-2.0"
 
 keywords = [ ]
 
-preferred_target = "wasm"
+preferred_target = "native"
 
-description = ""
+description = "Find visually matching GIF frames for seamless loops."
+
+import {
+  "moonbitlang/x@0.5.10",
+  "bobzhang/images@0.1.1",
+}

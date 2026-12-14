@@ -1,0 +1,36 @@
+import {
+  "Areo-Joe/loop" @lib,
+  "moonbitlang/core/argparse",
+  "moonbitlang/core/env",
+  "moonbitlang/x/fs",
+  "moonbitlang/core/string",
+}
+
+#cfg(any(target="native", target="wasm"))
+import {
+  "moonbitlang/core/async/fs" @output,
+  "moonbitlang/core/async/os_error",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/path",
+}
+
+#cfg(target="native")
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/tty",
+  "moonbitlang/core/buffer",
+  "moonbitlang/core/compress/zlib",
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/encoding/utf8",
+}
+
+pkgtype(kind: "executable")
+
+options(
+  "allow-experimental-packages": true,
+  targets: {
+    "interactive.mbt": [ "native", "wasm" ],
+    "preview.mbt": [ "native" ],
+    "preview_wbtest.mbt": [ "native" ],
+  },
+)

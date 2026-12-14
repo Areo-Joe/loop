@@ -1,1 +1,12 @@
+import {
+  "bobzhang/images",
+  "bobzhang/images/color",
+  "bobzhang/images/gif",
+}
 
+import {
+  "bobzhang/images",
+  "moonbitlang/core/test",
+  "bobzhang/images/color",
+  "bobzhang/images/gif",
+} for "test"
