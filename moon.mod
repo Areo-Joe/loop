@@ -19,11 +19,11 @@ repository = "https://github.com/Areo-Joe/loop"
 
 license = "MIT"
 
-keywords = [ ]
+keywords = [ "gif", "animation", "cli", "moonx" ]
 
 preferred_target = "native"
 
-description = "Find visually matching GIF frames for seamless loops."
+description = "Find visually matching GIF frames and export seamlessly looping clips."
 
 import {
   "moonbitlang/x@0.5.10",

@@ -4,20 +4,33 @@
 
 **[在浏览器里使用 Loop](https://areo-joe.github.io/loop/)**。选择、拖入或粘贴 GIF，点击候选片段，切换原图和循环效果，满意后下载。也可以先点首页的示例试用。文件只在浏览器里处理。
 
-网页版和命令行版共用 MoonBit 的帧匹配与 GIF 编码代码。参见[网页开发说明和 WASM / JS 性能对比](web/README.md)。
+网页版和命令行版共用 MoonBit 的帧匹配与 GIF 编码代码。参见[网页开发说明和 WASM / JS 性能对比](https://github.com/Areo-Joe/loop/tree/main/web)。
+
+## 从 Mooncakes 运行
+
+安装 [MoonBit 工具链](https://www.moonbitlang.com/download/) 后，用 `moonx` 直接运行 [Loop](https://mooncakes.io/docs/Areo-Joe/loop)。把 `input.gif` 换成自己的文件路径。
+
+```sh
+moonx Areo-Joe/loop/cmd/loop@latest input.gif
+```
+
+`moonx` 运行 WASM 版。输入候选序号并按回车，将 GIF 导出到 `~/Pictures/loop/`。按 `n` 或 `p` 翻页，按 `q` 退出，每次输入后按回车确认。加上 `--list` 可以只列出候选。
+
+需要方向键操作、终端动画预览和复制到剪贴板时，安装原生版。
+
+```sh
+moon update
+moon install Areo-Joe/loop/cmd/loop@0.1.0
+loop input.gif
+```
+
+从源码运行可以在仓库根目录执行 `moon run --release cmd/loop -- input.gif`，或用 `moon install ./cmd/loop` 安装本地版本。
 
 ## 查找循环
 
-在项目根目录运行。把 `input.gif` 换成自己的文件路径。
+下面的示例只看相似度至少 98%、裁剪后至少保留 8 帧的片段。
 
 ```sh
-moon run --release cmd/loop -- input.gif
-```
-
-也可以安装为 `loop` 命令。下面的示例只看相似度至少 98%、裁剪后至少保留 8 帧的片段。
-
-```sh
-moon install ./cmd/loop
 loop input.gif --threshold 98 --min-frames 8
 ```
 
