@@ -1,0 +1,25 @@
+{
+  "name": "loop-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "node scripts/bench.mjs",
+    "dev": "node scripts/build.mjs && vite",
+    "build": "node scripts/build.mjs && tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "@solidjs/web": "2.0.5",
+    "solid-js": "2.0.5"
+  },
+  "devDependencies": {
+    "@fontsource-variable/outfit": "5.3.1",
+    "@playwright/test": "1.58.2",
+    "@solidjs/vite-plugin": "3.0.1",
+    "@types/node": "24.19.5",
+    "gifenc": "1.0.3",
+    "typescript": "^5.9.3",
+    "vite": "8.4.2"
+  }
+}

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 32">
+<g stroke="#191914" stroke-width="12" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<path id="loop" d="M22 16C16 8 14 7 11 7C3 7 3 25 11 25C17 25 26 7 33 7C41 7 41 25 33 25C30 25 28 24 22 16Z"/>
+</g><use href="#loop" stroke="#ffda44" stroke-width="6" stroke-linejoin="round" fill="none"/>
+</svg>

@@ -1,0 +1,12 @@
+import {
+  "Areo-Joe/loop",
+}
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: {
+    "wasm": { "export-memory-name": "memory" },
+    "js": { "format": "esm" },
+  },
+)
