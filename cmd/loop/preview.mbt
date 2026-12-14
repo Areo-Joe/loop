@@ -145,6 +145,28 @@ fn ansi_frame(frame : @lib.FrameView, cols : Int32, rows : Int32) -> Bytes {
 }
 
 ///|
+fn preview_hint(cols : Int32, notice : String) -> String {
+  if notice.is_empty() {
+    fit_label(
+      [
+        " Enter 复制 GIF 到剪贴板   s 保存   Esc 返回", " Enter 复制   s 保存   Esc 返回",
+        "Enter 复制  Esc 返回", "Enter 复制",
+      ],
+      cols,
+    )
+  } else {
+    fit_label(
+      [
+        " \{notice}   Enter 再复制   s 保存   Esc 返回",
+        " \{notice}   Esc 返回",
+        fit_text(notice, cols),
+      ],
+      cols,
+    )
+  }
+}
+
+///|
 async fn preview_loop(
   report : @lib.LoopAnalysis,
   index : Int32,
@@ -166,6 +188,7 @@ async fn preview_loop(
     }
   })
   let mut current = 0
+  let mut notice = ""
   for ;; {
     let (rows, cols) = screen_size(tty)
     let (width, height) = fit_frame(frames[0], terminal, rows, cols)
@@ -180,7 +203,7 @@ async fn preview_loop(
       ],
       cols,
     )
-    let hint = fit_text(" Enter 保存   Esc 返回", cols)
+    let hint = preview_hint(cols, notice)
     tty.write(
       @utf8.encode("\u001b[2J\u001b[H\u001b[1;36m\{title}\u001b[0m\r\n\{hint}"),
     )
@@ -212,7 +235,15 @@ async fn preview_loop(
           keys.next(timeout=wait)
         }
         match key {
-          Enter | Save | Back | Quit => return key
+          Enter => {
+            // Only repaint the hint so copying preserves the frame and cache.
+            let pending = fit_text(" 正在复制…", cols)
+            tty.write(@utf8.encode("\u001b[2;1H\u001b[2K\{pending}"))
+            notice = copy_selected(report, index)
+            let updated = preview_hint(cols, notice)
+            tty.write(@utf8.encode("\u001b[2;1H\u001b[2K\{updated}"))
+          }
+          Save | Back | Quit => return key
           Resize => break true
           Tick => break false
           _ => ()

@@ -74,6 +74,16 @@ test "CRLF is one Enter across reads, graphics replies and screen transitions" {
 }
 
 ///|
+test "preview Enter and save remain distinct keys" {
+  for enter in [b"\r", b"\n", b"\r\n"] {
+    assert_true(decode_key(enter) is Some((Enter, _)))
+  }
+  for save in [b"s", b"S"] {
+    assert_true(decode_key(save) is Some((Save, _)))
+  }
+}
+
+///|
 test "consecutive physical Enter keys stay separate" {
   for data in [b"\r\r", b"\r\n\r\n", b"\n\n"] {
     let keys = KeyBuffer::new()

@@ -21,7 +21,7 @@ async fn select_loop(path : String, report : @lib.LoopAnalysis) -> Unit {
 #cfg(target="native")
 async fn choose_loop(report : @lib.LoopAnalysis) -> Int32? {
   if isatty(0) == 0 {
-    return read_number(report, false)
+    return read_number(report, None)
   }
   if isatty(1) == 0 {
     show_rows(report.matches, 0, report.matches.length())
@@ -33,14 +33,18 @@ async fn choose_loop(report : @lib.LoopAnalysis) -> Int32? {
 ///|
 #cfg(target="wasm")
 async fn choose_loop(report : @lib.LoopAnalysis) -> Int32? {
-  read_number(report, true)
+  read_number(report, Some("导出"))
 }
 
 ///|
 /// Line-based selection for pipes, terminals without raw mode and WASM.
-async fn read_number(report : @lib.LoopAnalysis, interactive : Bool) -> Int32? {
+async fn read_number(
+  report : @lib.LoopAnalysis,
+  prompt : String?,
+  on_copy? : async (Int32) -> Unit,
+) -> Int32? {
   let count = report.matches.length()
-  let page_size = if interactive { 15 } else { count }
+  let page_size = if prompt is Some(_) { 15 } else { count }
   let last_page = (count - 1) / page_size
   let mut page = 0
   let mut redraw = true
@@ -55,8 +59,10 @@ async fn read_number(report : @lib.LoopAnalysis, interactive : Bool) -> Int32? {
       }
       redraw = false
     }
-    if interactive {
-      @stdio.stderr.text.write("输入序号 1–\{count} 导出，q 退出 > ")
+    if prompt is Some(action) {
+      @stdio.stderr.text.write(
+        "输入序号 1–\{count} \{action}，q 退出 > ",
+      )
     }
     guard @stdio.stdin.text.read_line() is Some(line) else { return None }
     let input = line.trim().to_lower()
@@ -73,10 +79,12 @@ async fn read_number(report : @lib.LoopAnalysis, interactive : Bool) -> Int32? {
       _ => {
         let preview = input.strip_prefix("v")
         if preview is Some(_) {
-          if !interactive {
+          guard prompt is Some(action) else {
             raise Failure("请在交互式终端中预览")
           }
-          eprintln("文本模式无法预览，请输入序号直接导出。")
+          eprintln(
+            "文本模式无法预览，请输入序号直接\{action}。",
+          )
           continue
         }
         let number = @string.parse_int(input) catch { _ => 0 }
@@ -86,7 +94,11 @@ async fn read_number(report : @lib.LoopAnalysis, interactive : Bool) -> Int32? {
           )
           continue
         }
-        return Some(number - 1)
+        if on_copy is Some(copy) {
+          copy(number - 1)
+        } else {
+          return Some(number - 1)
+        }
       }
     }
   }

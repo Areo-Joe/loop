@@ -284,7 +284,9 @@ async fn browse(report : @lib.LoopAnalysis) -> Int32? {
     err if @async.is_being_cancelled() => raise err
     _ => {
       eprintln("无法启动全屏界面，已切换到文本模式。")
-      return read_number(report, true)
+      return read_number(report, Some("复制 GIF 到剪贴板"), on_copy=i => {
+        println(copy_selected(report, i))
+      })
     }
   }
   defer @async.protect_from_cancel(() => close_tui(tty))
@@ -324,7 +326,7 @@ async fn browse(report : @lib.LoopAnalysis) -> Int32? {
           terminal = Some(probe_terminal(keys))
         }
         match preview_loop(report, selected, keys, terminal.unwrap()) {
-          Enter | Save => return Some(selected)
+          Save => return Some(selected)
           Quit => return None
           _ => ()
         }

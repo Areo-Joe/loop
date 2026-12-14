@@ -17,6 +17,7 @@ import {
 #cfg(target="native")
 import {
   "moonbitlang/core/async",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/async/tty",
   "moonbitlang/core/buffer",
   "moonbitlang/core/compress/zlib",
@@ -30,6 +31,7 @@ options(
   "allow-experimental-packages": true,
   targets: {
     "interactive.mbt": [ "native", "wasm" ],
+    "clipboard.mbt": [ "native" ],
     "keys.mbt": [ "native" ],
     "tui.mbt": [ "native" ],
     "tui_wbtest.mbt": [ "native" ],

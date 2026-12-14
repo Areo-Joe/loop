@@ -29,7 +29,7 @@ fn[T] exit_with_error(err : Error) -> T {
 
 ///|
 #cfg(target="native")
-let usage = "查找相似帧对。↑↓ 选择，←→ 翻页，Enter 预览，再按 Enter 保存到 ~/Pictures/loop/，Esc 返回。"
+let usage = "查找相似帧对。↑↓ 选择，←→ 翻页，Enter 预览，再按 Enter 复制 GIF 到剪贴板，s 保存到 ~/Pictures/loop/，Esc 返回。"
 
 ///|
 #cfg(target="wasm")
