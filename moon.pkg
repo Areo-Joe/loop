@@ -10,3 +10,7 @@ import {
   "bobzhang/images/color",
   "bobzhang/images/gif",
 } for "test"
+
+import {
+  "moonbitlang/core/test",
+} for "wbtest"

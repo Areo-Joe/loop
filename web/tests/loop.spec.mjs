@@ -102,6 +102,111 @@ test('threshold, sorting, pagination, no matches, reset and replacement', async 
   await expect(page.locator('.welcome')).toBeVisible()
 })
 
+function slidingGif(tailDelay = 60) {
+  const writer = gifenc.GIFEncoder()
+  for (const x of [20, 22, 10, 12, 14]) {
+    const pixels = new Uint8Array(64 * 64)
+    for (let y = 12; y < 20; y++) pixels.fill(1, y * 64 + x, y * 64 + x + 8)
+    writer.writeFrame(pixels, 64, 64, {
+      palette: [
+        [34, 51, 68],
+        [255, 112, 32],
+      ],
+      delay: x === 12 ? tailDelay : 60,
+    })
+  }
+  writer.finish()
+  return { name: 'slide.gif', mimeType: 'image/gif', buffer: Buffer.from(writer.bytes()) }
+}
+
+test('manual interpolation preserves a final pause in the preview and export', async ({ page }) => {
+  await page.locator('input[type=file]').setInputFiles(slidingGif(5000))
+  await expect(page.locator('.summary')).toContainText('4 帧 · 5.18 s')
+  await page.getByLabel('插帧数量').fill('3')
+  const download = page.locator('a.download')
+  await expect(download).toHaveAttribute('download', 'slide-0-3-plus3.gif')
+  await expect(page.locator('.summary')).toContainText('7 帧 · 5.18 s')
+  const delay = await download.evaluate(async (link) => {
+    const data = await (await fetch(link.href)).arrayBuffer()
+    const decoder = new ImageDecoder({ type: 'image/gif', data })
+    const { image } = await decoder.decode({ frameIndex: 3 })
+    const ms = image.duration / 1000
+    image.close()
+    decoder.close()
+    return ms
+  })
+  expect(delay).toBe(4820)
+})
+
+test('seam controls preview and download the latest interpolation only', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  const input = page.locator('input[type=file]')
+  await input.setInputFiles(slidingGif())
+  const download = page.locator('a.download')
+  const summary = page.locator('.summary')
+  const slider = page.getByRole('slider', { name: '插帧数量' })
+  await expect(download).toHaveAttribute('download', 'slide-0-3.gif')
+  await expect(summary).toContainText('4 帧 · 0.24 s')
+  await expect(slider).toBeVisible()
+  await expect(slider).toHaveValue('0')
+  await expect(page.locator('.seam button')).toHaveCount(0)
+  await slider.press('ArrowRight')
+  await expect(slider).toHaveValue('1')
+  await expect(download).toHaveAttribute('download', 'slide-0-3-plus1.gif')
+  await expect(summary).toContainText('5 帧 · 0.42 s')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await slider.evaluate((el) => {
+    for (const value of ['3', '1', '8']) {
+      el.value = value
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+  })
+  await expect(download).toHaveAttribute('download', 'slide-0-3-plus8.gif')
+  await page.getByText('原图', { exact: true }).click()
+  await slider.fill('3')
+  await expect(download).toHaveAttribute('download', 'slide-0-3-plus3.gif')
+  await expect(summary).toContainText('7 帧 · 0.42 s')
+  await expect(page.locator('.seam')).toContainText('3 帧')
+  const preview = page.getByAltText('循环 GIF 预览')
+  await expect(preview).toHaveAttribute('src', await download.getAttribute('href'))
+  const event = page.waitForEvent('download')
+  await download.click()
+  const bytes = await readFile(await (await event).path())
+  const leftEdges = await page.evaluate(
+    async (bytes) => {
+      const decoder = new ImageDecoder({ type: 'image/gif', data: Uint8Array.from(bytes) })
+      await decoder.tracks.ready
+      const ctx = new OffscreenCanvas(64, 64).getContext('2d')
+      const edges = []
+      for (let frameIndex = 0; frameIndex < decoder.tracks.selectedTrack.frameCount; frameIndex++) {
+        const { image } = await decoder.decode({ frameIndex })
+        ctx.drawImage(image, 0, 0)
+        const line = ctx.getImageData(0, 15, 64, 1).data
+        edges.push([line.findIndex((red, i) => i % 4 === 0 && red === 255) / 4, image.duration / 1000])
+        image.close()
+      }
+      decoder.close()
+      return edges
+    },
+    [...bytes],
+  )
+  expect(leftEdges).toEqual([20, 22, 10, 12, 14, 16, 18].map((x) => [x, 60]))
+  await slider.press('Home')
+  await expect(slider).toHaveValue('0')
+  await expect(download).toHaveAttribute('download', 'slide-0-3.gif')
+  await expect(summary).toContainText('4 帧 · 0.24 s')
+  await slider.press('End')
+  await expect(slider).toHaveValue('8')
+  await page.getByText('重置').click()
+  await expect(slider).toHaveValue('0')
+  await expect(download).toHaveAttribute('download', 'slide-0-3.gif')
+  await input.setInputFiles(gif([1, 1, 2]))
+  await expect(download).toHaveAttribute('download', '测试-0-0.gif')
+  await slider.fill('3')
+  await expect(page.locator('.seam')).toContainText('首尾画面相同，无需插帧')
+  await expect(download).toHaveAttribute('download', '测试-0-0.gif')
+})
+
 test('invalid, truncated and still images can be replaced', async ({ page }) => {
   const input = page.locator('input[type=file]')
   await input.setInputFiles({ ...gif(), buffer: Buffer.from('oops') })

@@ -149,7 +149,8 @@ fn preview_hint(cols : Int32, notice : String) -> String {
   if notice.is_empty() {
     fit_label(
       [
-        " Enter 复制 GIF 到剪贴板   s 保存   Esc 返回", " Enter 复制   s 保存   Esc 返回",
+        " Enter 复制   s 保存   i 切换插帧   0 关闭   1–8 补帧数   Esc 返回",
+        " Enter 复制   s 保存   i 插帧   Esc 返回", " Enter 复制   s 保存   Esc 返回",
         "Enter 复制  Esc 返回", "Enter 复制",
       ],
       cols,
@@ -172,10 +173,56 @@ async fn preview_loop(
   index : Int32,
   keys : Keyboard,
   terminal : Terminal,
+  initial : @lib.Interpolation,
+) -> (Key, @lib.LoopClip) {
+  let mut option = initial
+  let mut enabled : @lib.Interpolation = if initial is Off {
+    Auto
+  } else {
+    initial
+  }
+  for ;; {
+    if !(option is Off) {
+      keys.tty.write(@utf8.encode("\u001b[2J\u001b[H正在计算接缝…"))
+    }
+    let mut notice = ""
+    let clip = report.clip(index, interpolate=option) catch {
+      Failure::Failure(message) if option is Fixed(_) => {
+        option = Off
+        notice = message
+        report.clip(index)
+      }
+      err => raise err
+    }
+    let status = match option {
+      Off => if notice.is_empty() { "" } else { "  插帧已关闭" }
+      Auto => "  自动补 \{clip.added} 帧"
+      Fixed(_) => "  补 \{clip.added} 帧"
+    }
+    match play_clip(clip, index, keys, terminal, status, notice) {
+      Interpolate => option = if option is Off { enabled } else { Off }
+      Digit(0) => option = Off
+      Digit(n) => {
+        enabled = Fixed(n)
+        option = enabled
+      }
+      key => return (key, clip)
+    }
+  }
+}
+
+///|
+async fn play_clip(
+  clip : @lib.LoopClip,
+  index : Int32,
+  keys : Keyboard,
+  terminal : Terminal,
+  status : String,
+  initial_notice : String,
 ) -> Key {
-  let frames = report.preview_frames(index)
+  let frames = clip.frames
   let tty = keys.tty
-  let pair = report.matches[index]
+  let pair = clip.pair
   let mode = if terminal.kitty { "Kitty" } else { "ANSI" }
   let span = if frames.length() == 1 {
     "第 \{pair.start} 帧（静图）"
@@ -196,14 +243,19 @@ async fn preview_loop(
     let mut cached = 0
     let title = fit_label(
       [
-        " #\{index+1}   \{span}   \{pair.duration_ms} ms   \{mode}",
-        "#\{index+1}  \{span}  \{pair.duration_ms} ms",
-        "#\{index+1}  \{span}",
+        " #\{index+1}   \{span}\{status}   \{clip.duration_ms} ms   \{mode}",
+        "#\{index+1}  \{span}\{status}  \{clip.duration_ms} ms",
+        "#\{index+1}  \{span}\{status}",
+        "#\{index+1}\{status}",
         "#\{index+1}",
       ],
       cols,
     )
-    let hint = preview_hint(cols, notice)
+    let hint = if !initial_notice.is_empty() && notice.is_empty() {
+      fit_text(initial_notice + " · 0 关闭 · Esc 返回", cols)
+    } else {
+      preview_hint(cols, notice)
+    }
     tty.write(
       @utf8.encode("\u001b[2J\u001b[H\u001b[1;36m\{title}\u001b[0m\r\n\{hint}"),
     )
@@ -239,11 +291,12 @@ async fn preview_loop(
             // Only repaint the hint so copying preserves the frame and cache.
             let pending = fit_text(" 正在复制…", cols)
             tty.write(@utf8.encode("\u001b[2;1H\u001b[2K\{pending}"))
-            notice = copy_selected(report, index)
+            notice = copy_selected(clip)
             let updated = preview_hint(cols, notice)
             tty.write(@utf8.encode("\u001b[2;1H\u001b[2K\{updated}"))
           }
-          Save | Back | Quit => return key
+          Save | Back | Quit | Interpolate => return key
+          Digit(n) if n <= 8 => return key
           Resize => break true
           Tick => break false
           _ => ()

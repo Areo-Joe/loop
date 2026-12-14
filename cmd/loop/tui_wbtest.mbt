@@ -1,4 +1,23 @@
 ///|
+test "interpolation flags and preview shortcuts" {
+  assert_true(parse_interpolation("off") is Off)
+  assert_true(parse_interpolation("0") is Off)
+  assert_true(parse_interpolation("auto") is Auto)
+  assert_true(parse_interpolation("1") is Fixed(1))
+  assert_true(parse_interpolation("8") is Fixed(8))
+  for bad in ["foo", "9", "-1", "1.5"] {
+    let mode = Some(parse_interpolation(bad)) catch { _ => None }
+    assert_true(mode is None)
+  }
+  let keys = KeyBuffer::new()
+  keys.feed(b"iI80")
+  assert_true(keys.take() is Some(Interpolate))
+  assert_true(keys.take() is Some(Interpolate))
+  assert_true(keys.take() is Some(Digit(8)))
+  assert_true(keys.take() is Some(Digit(0)))
+}
+
+///|
 test "bracketed paste can only select a number, never activate a shortcut" {
   for
     body in [

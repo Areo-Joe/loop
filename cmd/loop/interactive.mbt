@@ -7,33 +7,48 @@ extern "C" fn isatty(fd : Int32) -> Int32 = "isatty"
 extern "C" fn isatty(fd : Int32) -> Int32 = "_isatty"
 
 ///|
-async fn select_loop(path : String, report : @lib.LoopAnalysis) -> Unit {
-  guard choose_loop(report) is Some(index) else { return }
-  let pair = report.matches[index]
-  let gif = report.export_gif(index)
-  let saved = save_loop(path, pair, gif)
+async fn select_loop(
+  path : String,
+  report : @lib.LoopAnalysis,
+  interpolation : @lib.Interpolation,
+) -> Unit {
+  guard choose_loop(report, interpolation) is Some(clip) else { return }
+  let saved = save_loop(path, clip)
+  let added = if clip.added == 0 {
+    ""
+  } else {
+    "，含插帧 \{clip.added} 帧"
+  }
   println(
-    "已保存 \{saved}（\{pair.end - pair.start} 帧，\{pair.duration_ms} ms）",
+    "已保存 \{saved}（\{clip.frames.length()} 帧\{added}，\{clip.duration_ms} ms）",
   )
 }
 
 ///|
 #cfg(target="native")
-async fn choose_loop(report : @lib.LoopAnalysis) -> Int32? {
+async fn choose_loop(
+  report : @lib.LoopAnalysis,
+  interpolation : @lib.Interpolation,
+) -> @lib.LoopClip? {
   if isatty(0) == 0 {
-    return read_number(report, None)
+    guard read_number(report, None) is Some(index) else { return None }
+    return Some(report.clip(index, interpolate=interpolation))
   }
   if isatty(1) == 0 {
     show_rows(report.matches, 0, report.matches.length())
     return None
   }
-  browse(report)
+  browse(report, interpolation)
 }
 
 ///|
 #cfg(target="wasm")
-async fn choose_loop(report : @lib.LoopAnalysis) -> Int32? {
-  read_number(report, Some("导出"))
+async fn choose_loop(
+  report : @lib.LoopAnalysis,
+  interpolation : @lib.Interpolation,
+) -> @lib.LoopClip? {
+  guard read_number(report, Some("导出")) is Some(index) else { return None }
+  Some(report.clip(index, interpolate=interpolation))
 }
 
 ///|
@@ -105,11 +120,15 @@ async fn read_number(
 }
 
 ///|
-async fn save_loop(
-  source : String,
-  pair : @lib.LoopMatch,
-  gif : Bytes,
-) -> String {
+fn clip_name(stem : StringView, clip : @lib.LoopClip) -> String {
+  let pair = clip.pair
+  let suffix = if clip.added > 0 { "-plus\{clip.added}" } else { "" }
+  "\{stem}-\{pair.start}-\{pair.end - 1}\{suffix}"
+}
+
+///|
+async fn save_loop(source : String, clip : @lib.LoopClip) -> String {
+  let gif = clip.export_gif()
   let user_dir = match @env.get_env_var("HOME") {
     Some(dir) => dir
     None => @env.get_env_var("USERPROFILE").unwrap_or("")
@@ -120,7 +139,7 @@ async fn save_loop(
   let input = @path.Path(source)
   let name = input.basename()
   let stem = name.strip_suffix(input.extname()).unwrap_or(name)
-  let base = "\{stem}-\{pair.start}-\{pair.end - 1}"
+  let base = clip_name(stem, clip)
   for copy = 1; ; copy = copy + 1 {
     let filename = if copy == 1 { "\{base}.gif" } else { "\{base}-\{copy}.gif" }
     let final_path = (folder / filename).to_string()

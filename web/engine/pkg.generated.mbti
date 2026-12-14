@@ -2,11 +2,15 @@
 package "Areo-Joe/loop/web/engine"
 
 // Values
+pub fn added() -> Int32
+
 pub fn analyze(Double, Int32, Int32) -> Int32
 
 pub fn count() -> Int32
 
-pub fn encode(Int32) -> Int32
+pub fn duration() -> Double
+
+pub fn encode(Int32, Int32) -> Int32
 
 pub fn field(Int32, Int32) -> Double
 

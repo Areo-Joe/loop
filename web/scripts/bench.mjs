@@ -89,7 +89,7 @@ try {
             const split = performance.now()
             if (count !== frames || api.field(0, 1) - api.field(0, 0) !== frames - 1)
               throw Error('unexpected selection: ' + count)
-            const length = api.encode(0)
+            const length = api.encode(0, 0)
             const bytes = view(api.output(), length).slice()
             const end = performance.now()
             if (pass >= 0) results[k].push([split - start, end - split, end - start])

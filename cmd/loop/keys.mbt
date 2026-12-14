@@ -8,6 +8,7 @@ priv enum Key {
   Back
   Quit
   Save
+  Interpolate
   Digit(Int32)
   Paste(String)
   Erase
@@ -58,7 +59,17 @@ fn unmarked_text(bytes : Bytes) -> Bool {
     match byte {
       b'\r' | b'\n' => next_line = has_content
       b'\x1b' | b'\x03' | b'\x04' | b'\x7f' | b'\x08' => return false
-      b'0'..<=b'9' | b'n' | b'N' | b'p' | b'P' | b'q' | b'Q' | b's' | b'S' => {
+      b'0'..<=b'9'
+      | b'n'
+      | b'N'
+      | b'p'
+      | b'P'
+      | b'q'
+      | b'Q'
+      | b's'
+      | b'S'
+      | b'i'
+      | b'I' => {
         if next_line {
           text = true
         }
@@ -170,6 +181,7 @@ fn decode_key(data : BytesView) -> (Key, Int32)? {
         b'\x03' | b'\x04' => Quit
         b'q' | b'Q' | b'\x1b' => Back
         b's' | b'S' => Save
+        b'i' | b'I' => Interpolate
         b'p' | b'P' => Left
         b'n' | b'N' => Right
         b'\r' | b'\n' => Enter

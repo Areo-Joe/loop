@@ -15,7 +15,13 @@ export function Editor(props: Props) {
   const [report, setReport] = createSignal<Analysis>()
   const [index, setIndex] = createSignal(0)
   const [source, setSource] = createSignal(false)
-  const [result, setResult] = createSignal<{ url: string; bytes: number }>()
+  const [result, setResult] = createSignal<{
+    url: string
+    bytes: number
+    added: number
+    duration: number
+  }>()
+  const [interpolation, setInterpolation] = createSignal(0)
   const [problem, setProblem] = createSignal('')
   const count = () => (report()?.pairs.length ?? 0) / 4
   const page = () => Math.floor(index() / pageSize)
@@ -29,14 +35,17 @@ export function Editor(props: Props) {
       { length: Math.min(pageSize, count() - page() * pageSize) },
       (_, i) => page() * pageSize + i,
     )
-  const filename = () =>
-    props.file.name.replace(/\.gif$/i, '') + '-' + selected().start + '-' + (selected().end - 1) + '.gif'
+  const filename = () => {
+    const base =
+      props.file.name.replace(/\.gif$/i, '') + '-' + selected().start + '-' + (selected().end - 1)
+    return base + (result()?.added ? '-plus' + result()!.added : '') + '.gif'
+  }
 
   let worker: Worker | undefined
   let timeout: number | undefined
   let output: string | undefined
-  let wanted = 0
-  let encoding = false
+  let wanted = { index: 0, interpolation: 0 }
+  let encoding: typeof wanted | undefined
   function discard() {
     if (output) URL.revokeObjectURL(output)
     output = undefined
@@ -46,23 +55,24 @@ export function Editor(props: Props) {
     clearTimeout(timeout)
     worker?.terminate()
     worker = undefined
-    encoding = false
+    encoding = undefined
     discard()
   }
   function post(message: Request) {
     worker?.postMessage(message)
   }
   function encode() {
-    encoding = true
-    post({ type: 'encode', index: wanted })
+    encoding = wanted
+    post({ type: 'encode', ...wanted })
   }
-  function select(next: number) {
+  function select(next: number, extra = wanted.interpolation) {
     if (next < 0 || next >= count()) return
     setSource(false)
-    if (next === wanted && !problem()) return
+    if (next === wanted.index && extra === wanted.interpolation && !problem()) return
     setProblem('')
     discard()
-    wanted = next
+    wanted = { index: next, interpolation: extra }
+    setInterpolation(extra)
     setIndex(next)
     if (!encoding) encode()
   }
@@ -81,26 +91,26 @@ export function Editor(props: Props) {
     }
     instance.onmessage = ({ data }: MessageEvent<Reply>) => {
       if (worker !== instance) return
+      // Coalesce rapid selection and slider changes. Discard stale failures too.
+      if (encoding && encoding !== wanted) {
+        encode()
+        return
+      }
       switch (data.type) {
         case 'matches':
           setReport(data)
           if (data.pairs.length) encode()
           break
         case 'gif': {
-          encoding = false
-          // Avoid queuing expensive encodes while the user moves through rows.
-          if (wanted !== data.index) {
-            encode()
-            return
-          }
+          encoding = undefined
           output = URL.createObjectURL(data.gif)
-          setResult({ url: output, bytes: data.gif.size })
+          setResult({ url: output, bytes: data.gif.size, added: data.added, duration: data.duration })
           break
         }
         case 'error':
           if (encoding) {
             setProblem(data.message)
-            encoding = false
+            encoding = undefined
           } else props.reject(data.message)
       }
     }
@@ -114,7 +124,7 @@ export function Editor(props: Props) {
     setSource(false)
     setIndex(0)
     setProblem('')
-    wanted = 0
+    wanted = { index: 0, interpolation: wanted.interpolation }
     timeout = window.setTimeout(() => start(next), 180)
   }
   onCleanup(() => {
@@ -201,12 +211,33 @@ export function Editor(props: Props) {
                 帧
               </span>
               <span>
-                {selected().end - selected().start} 帧
+                {selected().end - selected().start + (result()?.added ?? 0)} 帧
                 {selected().end - selected().start === 1 ? '（静图）' : ''} ·{' '}
-                {seconds(selected().duration)}
+                {seconds(result()?.duration ?? selected().duration)}
               </span>
             </Show>
           </div>
+          <Show when={count() > 0}>
+            <div class="seam">
+              <label class="seam-slider">
+                <b>接缝插帧</b>
+                <input
+                  type="range"
+                  aria-label="插帧数量"
+                  aria-valuetext={interpolation() === 0 ? '0 帧，已关闭' : interpolation() + ' 帧'}
+                  min="0"
+                  max="8"
+                  value={interpolation()}
+                  style={{ '--value': (interpolation() / 8) * 100 + '%' }}
+                  onInput={(e) => select(index(), e.currentTarget.valueAsNumber)}
+                />
+                <b>{interpolation()} 帧</b>
+              </label>
+              <Show when={interpolation() > 0 && result()?.added === 0}>
+                <small role="status">首尾画面相同，无需插帧</small>
+              </Show>
+            </div>
+          </Show>
           <Show
             when={result()}
             fallback={
@@ -230,7 +261,14 @@ export function Editor(props: Props) {
               <Icon name="sliders" />
               匹配设置
             </h2>
-            <button class="reset" onClick={() => update(defaults)}>
+            <button
+              class="reset"
+              onClick={() => {
+                setInterpolation(0)
+                wanted = { index: 0, interpolation: 0 }
+                update(defaults)
+              }}
+            >
               <Icon name="reset" size={15} />
               重置
             </button>

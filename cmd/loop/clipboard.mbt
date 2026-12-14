@@ -1,11 +1,10 @@
 ///|
-async fn copy_selected(report : @lib.LoopAnalysis, index : Int32) -> String {
-  let gif = report.export_gif(index) catch {
+async fn copy_selected(clip : @lib.LoopClip) -> String {
+  let gif = clip.export_gif() catch {
     _ => return "复制失败，无法生成 GIF"
   }
   if @path.sep == '/' && @fs.path_exists("/usr/bin/osascript") {
-    let pair = report.matches[index]
-    let name = "loop-\{pair.start}-\{pair.end - 1}.gif"
+    let name = clip_name("loop", clip) + ".gif"
     copy_gif_file(gif, name, publish_macos_file) catch {
       err if @async.is_being_cancelled() => raise err
       _ => return "复制失败，请检查临时目录和系统剪贴板"

@@ -5,19 +5,21 @@ pub fn LoopAnalysis::export_gif(
   self : LoopAnalysis,
   index : Int32,
 ) -> Bytes raise {
-  guard self.matches.get(index) is Some(pair) else {
-    raise Failure("候选序号超出范围")
-  }
-  let selected = self.frames[pair.start:pair.end]
-  let width = selected[0][0].length()
-  let height = selected[0].length()
+  self.clip(index).export_gif()
+}
+
+///|
+pub fn LoopClip::export_gif(self : LoopClip) -> Bytes raise {
+  let selected = self.frames
+  let width = selected[0].width
+  let height = selected[0].height
   let has_alpha = selected.any(frame => {
-    frame.any(row => row.contains(transparent))
+    frame.rows.any(row => row.contains(transparent))
   })
-  let images = selected.map(frame => indexed_frame(frame, has_alpha))
+  let images = selected.map(frame => indexed_frame(frame.rows, has_alpha))
   let encoded = @gif.encode_all({
     images,
-    delays: self.delays[pair.start:pair.end].to_owned(),
+    delays: selected.map(frame => frame.delay_ms / 10),
     loop_count: 0,
     disposals: Array::make(images.length(), @gif.DISPOSAL_BACKGROUND),
     config: { width, height, color_model: Paletted, },

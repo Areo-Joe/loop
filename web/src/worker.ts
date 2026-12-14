@@ -7,7 +7,9 @@ interface Engine {
   analyze(threshold: number, minFrames: number, byScore: number): number
   count(): number
   field(index: number, column: number): number
-  encode(index: number): number
+  encode(index: number, interpolation: number): number
+  added(): number
+  duration(): number
   output(): number
 }
 
@@ -80,11 +82,14 @@ async function analyze({ file, settings }: Extract<Request, { type: 'analyze' }>
 self.onmessage = async ({ data }: MessageEvent<Request>) => {
   try {
     if (data.type === 'analyze') return await analyze(data)
-    const n = api.encode(data.index)
-    if (n < 0) throw new InputError('导出失败，请尝试其他片段。')
+    const n = api.encode(data.index, data.interpolation)
+    if (n < 0)
+      throw new InputError(
+        data.interpolation ? '导出失败，请减少插帧数或关闭插帧。' : '导出失败，请尝试其他片段。',
+      )
     const start = api.output()
     const gif = new Blob([new Uint8Array(api.memory.buffer, start, n)], { type: 'image/gif' })
-    send({ type: 'gif', index: data.index, gif })
+    send({ type: 'gif', gif, added: api.added(), duration: api.duration() })
   } catch (error) {
     send({
       type: 'error',

@@ -5,10 +5,18 @@ priv struct Session {
   mut input : Bytes
   mut report : @loop.LoopAnalysis?
   mut output : Bytes
+  mut added : Int32
+  mut duration : Double
 }
 
 ///|
-let session : Session = { input: b"", report: None, output: b"", }
+let session : Session = {
+  input: b"",
+  report: None,
+  output: b"",
+  added: 0,
+  duration: 0.0,
+}
 
 ///|
 #cfg(target="wasm")
@@ -87,10 +95,30 @@ pub fn field(index : Int32, column : Int32) -> Double {
 
 ///|
 #export_name("encode")
-pub fn encode(index : Int32) -> Int32 {
+pub fn encode(index : Int32, extra : Int32) -> Int32 {
   session.output = b""
-  session.output = session.report.unwrap().export_gif(index) catch {
+  let mode : @loop.Interpolation = match extra {
+    -1 => Auto
+    0 => Off
+    n => Fixed(n)
+  }
+  let clip = session.report.unwrap().clip(index, interpolate=mode) catch {
       _ => return -1
     }
+  session.added = clip.added
+  session.duration = clip.duration_ms.to_double()
+  session.output = clip.export_gif() catch { _ => return -1 }
   session.output.length()
+}
+
+///|
+#export_name("added")
+pub fn added() -> Int32 {
+  session.added
+}
+
+///|
+#export_name("duration")
+pub fn duration() -> Double {
+  session.duration
 }

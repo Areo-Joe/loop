@@ -17,13 +17,28 @@ pub struct FrameView {
 }
 pub fn FrameView::pixel(Self, Int32, Int32) -> Int32
 
+pub(all) enum Interpolation {
+  Off
+  Auto
+  Fixed(Int32)
+}
+
 pub struct LoopAnalysis {
   frame_count : Int32
   matches : Array[LoopMatch]
   // private fields
 }
+pub fn LoopAnalysis::clip(Self, Int32, interpolate? : Interpolation) -> LoopClip raise
 pub fn LoopAnalysis::export_gif(Self, Int32) -> Bytes raise
 pub fn LoopAnalysis::preview_frames(Self, Int32) -> Array[FrameView] raise
+
+pub struct LoopClip {
+  pair : LoopMatch
+  frames : ArrayView[FrameView]
+  added : Int32
+  duration_ms : Int64
+}
+pub fn LoopClip::export_gif(Self) -> Bytes raise
 
 pub struct LoopMatch {
   start : Int32

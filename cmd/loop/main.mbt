@@ -2,8 +2,8 @@
 #cfg(any(target="native", target="wasm"))
 async fn main {
   let result = analyze_input() catch { err => exit_with_error(err) }
-  if result is Some((path, report)) {
-    select_loop(path, report) catch {
+  if result is Some((path, report, interpolation)) {
+    select_loop(path, report, interpolation) catch {
       err => exit_with_error(err)
     }
   }
@@ -13,7 +13,7 @@ async fn main {
 #cfg(any(target="js", target="wasm-gc"))
 fn main {
   let result = analyze_input() catch { err => exit_with_error(err) }
-  if result is Some((_, report)) {
+  if result is Some((_, report, _)) {
     show_rows(report.matches, 0, report.matches.length())
   }
 }
@@ -29,7 +29,7 @@ fn[T] exit_with_error(err : Error) -> T {
 
 ///|
 #cfg(target="native")
-let usage = "查找相似帧对。↑↓ 选择，←→ 翻页，Enter 预览，再按 Enter 复制 GIF 到剪贴板，s 保存到 ~/Pictures/loop/，Esc 返回。"
+let usage = "查找相似帧对。↑↓ 选择，←→ 翻页，Enter 预览，再按 Enter 复制 GIF 到剪贴板，s 保存到 ~/Pictures/loop/，Esc 返回。预览时 i 切换插帧，0 关闭，1–8 指定补帧数。"
 
 ///|
 #cfg(target="wasm")
@@ -40,7 +40,22 @@ let usage = "查找相似帧对。输入序号并回车导出到 ~/Pictures/loop
 let usage = "查找相似帧对，列出全部候选后退出。"
 
 ///|
-fn analyze_input() -> (String, @lib.LoopAnalysis)? raise {
+fn parse_interpolation(value : String) -> @lib.Interpolation raise {
+  match value {
+    "off" | "0" => Off
+    "auto" => Auto
+    _ => {
+      let n = @string.parse_int(value) catch { _ => -1 }
+      guard n >= 1 && n <= 8 else {
+        raise Failure("--interpolate 可选 off、auto 或 1–8")
+      }
+      Fixed(n)
+    }
+  }
+}
+
+///|
+fn analyze_input() -> (String, @lib.LoopAnalysis, @lib.Interpolation)? raise {
   let args = @argparse.Command(
     "loop",
     about=usage,
@@ -70,8 +85,14 @@ fn analyze_input() -> (String, @lib.LoopAnalysis)? raise {
         default_values=["1"],
         about="裁剪后至少保留的帧数",
       ),
+      @argparse.OptionArg(
+        "interpolate",
+        default_values=["off"],
+        about="选定片段后在接缝插帧，off 关闭，auto 自动，1–8 指定帧数",
+      ),
     ],
   ).parse()
+  let interpolation = parse_interpolation(args.values["interpolate"][0])
   let sort : @lib.SortOrder = match args.values["sort"][0] {
     "similarity" => Similarity
     "gap" => Gap
@@ -100,7 +121,7 @@ fn analyze_input() -> (String, @lib.LoopAnalysis)? raise {
     show_rows(report.matches, 0, report.matches.length())
     return None
   }
-  Some((path, report))
+  Some((path, report, interpolation))
 }
 
 ///|

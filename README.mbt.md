@@ -21,6 +21,8 @@ loop input.gif
 
 运行 `loop --help` 查看快捷键和命令行选项。
 
+如果循环时动作有跳跃，可以试试 `loop input.gif --interpolate auto`，也可以用 `--interpolate 3` 指定在接缝处补 3 帧。默认关闭插帧。
+
 ## 其他运行方式
 
 ### 1. Web

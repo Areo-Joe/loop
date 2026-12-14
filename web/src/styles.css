@@ -575,7 +575,7 @@ dialog {
   place-items: center;
   position: relative;
   isolation: isolate;
-  min-height: 330px;
+  min-height: 260px;
   flex: 1;
   overflow: hidden;
   background: repeating-conic-gradient(#edece6 0 25%, #f8f8f3 0 50%) 50%/22px 22px;
@@ -628,6 +628,24 @@ dialog {
 .summary span:last-child {
   color: #636358;
 }
+.seam {
+  border-top: 1px solid #e9e6dc;
+  padding: 13px 0 17px;
+  font-size: 14px;
+}
+.seam-slider {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.seam small {
+  color: var(--muted);
+  display: block;
+  margin-top: 8px;
+  font-size: 13px;
+}
 .download small {
   font-size: 13px;
   border-left: 1px solid #63551a66;
@@ -661,7 +679,7 @@ dialog {
   font-size: 17px;
   font-weight: 700;
 }
-.similarity input {
+input[type='range'] {
   display: block;
   appearance: none;
   width: 100%;
@@ -671,7 +689,11 @@ dialog {
   height: 9px;
   border-radius: 9px;
 }
-.similarity input::-webkit-slider-thumb {
+.seam-slider input[type='range'] {
+  min-width: 0;
+  margin: 10px 0;
+}
+input[type='range']::-webkit-slider-thumb {
   appearance: none;
   background: white;
   width: 20px;
@@ -680,7 +702,7 @@ dialog {
   border-radius: 50%;
   box-shadow: 1px 1px var(--ink);
 }
-.similarity input::-moz-range-thumb {
+input[type='range']::-moz-range-thumb {
   background: white;
   width: 16px;
   height: 16px;
