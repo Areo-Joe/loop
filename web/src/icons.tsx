@@ -12,6 +12,7 @@ const paths = {
   sliders: 'M3 7h3m4 0h11M3 17h10m4 0h4M6 5v4h4V5zM13 15v4h4v-4z',
   reset: 'M4 10a8.5 8.5 0 1 1 1 7M4 4v6h6',
   play: 'M6 4v16l14-8z',
+  speed: 'M3.3 18a10 10 0 1 1 17.4 0H3.3ZM12 13l5-5M6 12h1m5-6v1',
   down: 'm6 9 6 6 6-6',
   refresh: 'M20 11a8 8 0 0 0-13-5l-3 3m0-5v5h5m-5 4a8 8 0 0 0 13 5l3-3m0 5v-5h-5',
 }

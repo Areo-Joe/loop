@@ -77,7 +77,7 @@ test('pick a local file, switch clips and download the selected animation', asyn
 test('threshold, sorting, pagination, no matches, reset and replacement', async ({ page }) => {
   const input = page.locator('input[type=file]')
   await input.setInputFiles(gif())
-  await expect(page.locator('select')).toHaveValue('gap')
+  await expect(page.getByLabel('排序方式')).toHaveValue('gap')
   await expect(page.getByLabel('最低相似度')).toHaveValue('90')
   await expect(page.locator('a.download')).toBeVisible()
   await page.getByLabel('最低相似度').fill('0')
@@ -118,6 +118,124 @@ function slidingGif(tailDelay = 60) {
   writer.finish()
   return { name: 'slide.gif', mimeType: 'image/gif', buffer: Buffer.from(writer.bytes()) }
 }
+
+test('preview speed follows the original and the interpolated GIF without changing the export', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 740 })
+  await page.clock.install({ time: new Date('2025-01-01T00:00:00Z') })
+  await page.clock.pauseAt(new Date('2025-01-01T00:01:00Z'))
+  await page.locator('input[type=file]').setInputFiles(slidingGif())
+  const speed = page.getByRole('button', { name: /预览倍速/ })
+  const download = page.locator('a.download')
+  const canvas = page.locator('.canvas canvas')
+  const edge = () =>
+    canvas.evaluate((el) => {
+      const pixels = el.getContext('2d').getImageData(0, 15, 64, 1).data
+      return pixels.findIndex((red, i) => i % 4 === 0 && red === 255) / 4
+    })
+  async function advance(ms, x) {
+    await page.clock.fastForward(ms)
+    await expect.poll(edge).toBe(x)
+  }
+
+  await expect(speed).toHaveText('1×')
+  await expect(download).toHaveAttribute('download', 'slide-0-3.gif')
+  for (const rate of ['1.25×', '1.5×', '1.75×', '2×', '3×']) {
+    await speed.click()
+    await expect(speed).toHaveText(rate)
+  }
+  await expect(canvas).toBeVisible()
+  await advance(45, 10) // 135 ms into the 240 ms clip
+  await page.getByText('原图', { exact: true }).click()
+  await expect(canvas).toHaveAccessibleName('原始 GIF')
+  await expect.poll(edge).toBe(20)
+  await advance(85, 14) // fifth frame, only in the source
+
+  await page.getByLabel('插帧数量').fill('3')
+  await expect(download).toHaveAttribute('download', 'slide-0-3-plus3.gif')
+  const url = await download.getAttribute('href')
+  await expect(speed).toHaveText('3×')
+  await expect(canvas).toHaveAccessibleName('循环 GIF 预览')
+  await expect.poll(edge).toBe(20)
+  await advance(67, 12)
+  // Slow down just before the seam. The three new frames lead back to the first.
+  await speed.click()
+  await expect(speed).toHaveText('0.5×')
+  for (const x of [14, 16, 18, 20]) await advance(120, x)
+  for (const [rate, ms, x] of [
+    ['1', 60, 22],
+    ['1.25', 48, 10],
+    ['1.5', 40, 12],
+    ['1.75', 34, 14],
+    ['2', 30, 16],
+  ]) {
+    await speed.click()
+    await expect(speed).toHaveText(rate + '×')
+    await advance(ms, x)
+  }
+  await expect(download).toHaveAttribute('href', url)
+  await expect(page.locator('.summary')).toContainText('7 帧 · 0.42 s')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.locator('.pair').nth(1).click()
+  await expect(download).not.toHaveAttribute('href', url)
+  await expect(speed).toHaveText('2×')
+  await expect(canvas).toBeVisible()
+  await page.getByText('重置').click()
+  await expect(speed).toHaveText('1×')
+})
+
+test('variable delays and transparent partial frames stay composited at speed', async ({ page }) => {
+  const writer = gifenc.GIFEncoder()
+  const palette = [
+    [0, 0, 0],
+    [255, 0, 0],
+    [0, 255, 0],
+    [0, 0, 255],
+  ]
+  const frame = (colors, delay, dispose) =>
+    writer.writeFrame(Uint8Array.from(colors), colors.length, 1, {
+      palette,
+      delay,
+      dispose,
+      transparent: true,
+    })
+  frame([1, 0, 0], 100, 1)
+  frame([2], 300, 3) // restore the red pixel after this pause
+  frame([0, 3], 100, 2) // clear both pixels after display
+  frame([0, 0, 1], 100, 1)
+  writer.finish()
+  await page.clock.install({ time: new Date('2025-01-01T00:00:00Z') })
+  await page.clock.pauseAt(new Date('2025-01-01T00:01:00Z'))
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'partial.gif',
+    mimeType: 'image/gif',
+    buffer: Buffer.from(writer.bytes()),
+  })
+  await expect(page.locator('.fileinfo')).toContainText('共 4 帧')
+  await page.getByText('原图', { exact: true }).click()
+  const speed = page.getByRole('button', { name: /预览倍速/ })
+  for (let i = 0; i < 4; i++) await speed.press('Enter')
+  await expect(speed).toHaveText('2×')
+  const canvas = page.locator('.canvas canvas')
+  const pixels = () =>
+    canvas.evaluate((el) => {
+      const p = el.getContext('2d').getImageData(0, 0, 3, 1).data
+      return [0, 4, 8].map((i) => (p[i] ? 'R' : p[i + 1] ? 'G' : p[i + 2] ? 'B' : '.')).join('')
+    })
+  await expect(canvas).toBeVisible()
+  await expect.poll(pixels).toBe('R..')
+  for (const [ms, expected] of [
+    [60, 'G..'],
+    [120, 'G..'],
+    [40, 'RB.'],
+    [50, '..R'],
+    [50, 'R..'],
+  ]) {
+    await page.clock.fastForward(ms)
+    await expect.poll(pixels).toBe(expected)
+  }
+})
 
 test('manual interpolation preserves a final pause in the preview and export', async ({ page }) => {
   await page.locator('input[type=file]').setInputFiles(slidingGif(5000))

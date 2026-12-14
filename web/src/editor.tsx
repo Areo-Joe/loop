@@ -1,26 +1,28 @@
 import { createSignal, For, onCleanup, Show } from 'solid-js'
 import { Icon } from './icons'
 import { defaults, type Reply, type Request, type Settings } from './api'
+import { Preview, type Movie } from './preview'
 
 type Analysis = Extract<Reply, { type: 'matches' }>
 type Props = { file: File; close: () => void; change: () => void; reject: (message: string) => void }
 const pageSize = 6
+const speeds = [0.5, 1, 1.25, 1.5, 1.75, 2, 3]
 const size = (bytes: number) =>
   bytes >= 1048576 ? (bytes / 1048576).toFixed(2) + ' MB' : Math.ceil(bytes / 1024) + ' KB'
 const seconds = (ms: number) => (ms / 1000).toFixed(2) + ' s'
 
 export function Editor(props: Props) {
-  const original = URL.createObjectURL(props.file)
   const [settings, setSettings] = createSignal(defaults)
   const [report, setReport] = createSignal<Analysis>()
   const [index, setIndex] = createSignal(0)
   const [source, setSource] = createSignal(false)
-  const [result, setResult] = createSignal<{
-    url: string
-    bytes: number
-    added: number
-    duration: number
-  }>()
+  const [speed, setSpeed] = createSignal(1)
+  const [result, setResult] = createSignal<Movie & { added: number; duration: number }>()
+  const original: Movie = {
+    url: URL.createObjectURL(props.file),
+    gif: props.file,
+    get timeline() { return report()?.timeline },
+  }
   const [interpolation, setInterpolation] = createSignal(0)
   const [problem, setProblem] = createSignal('')
   const count = () => (report()?.pairs.length ?? 0) / 4
@@ -104,7 +106,7 @@ export function Editor(props: Props) {
         case 'gif': {
           encoding = undefined
           output = URL.createObjectURL(data.gif)
-          setResult({ url: output, bytes: data.gif.size, added: data.added, duration: data.duration })
+          setResult({ url: output, ...data })
           break
         }
         case 'error':
@@ -129,7 +131,7 @@ export function Editor(props: Props) {
   }
   onCleanup(() => {
     stop()
-    URL.revokeObjectURL(original)
+    URL.revokeObjectURL(original.url)
   })
   start(defaults)
 
@@ -147,7 +149,7 @@ export function Editor(props: Props) {
               {(data) => (
                 <>
                   {' '}
-                  · {data().width} × {data().height} px · 共 <b>{data().frames}</b> 帧 (0–
+                  · {data().timeline.width} × {data().timeline.height} px · 共 <b>{data().frames}</b> 帧 (0–
                   {data().frames - 1})
                 </>
               )}
@@ -163,6 +165,16 @@ export function Editor(props: Props) {
         <section class="player box">
           <div class="panel-title">
             <h2>动图预览</h2>
+            <button
+              type="button"
+              class={speed() === 1 ? 'speed' : 'speed active'}
+              aria-label={'预览倍速 ' + speed() + '×'}
+              title="点击切换预览倍速，不影响下载"
+              onClick={() => setSpeed((rate) => speeds[(speeds.indexOf(rate) + 1) % speeds.length])}
+            >
+              <Icon name="speed" size={16} />
+              {speed()}×
+            </button>
             <div class="segment">
               <button aria-pressed={source() ? 'true' : 'false'} onClick={() => setSource(true)}>
                 原图
@@ -174,7 +186,8 @@ export function Editor(props: Props) {
           </div>
           <div class="canvas">
             <Show
-              when={source() || result()}
+              when={source() ? original : result()}
+              keyed
               fallback={
                 <div class="progress" role="status">
                   <Show
@@ -191,11 +204,13 @@ export function Editor(props: Props) {
                 </div>
               }
             >
-              <img
-                src={source() ? original : result()?.url}
-                alt={source() ? '原始 GIF' : '循环 GIF 预览'}
-                class={report() && report()!.width <= 200 ? 'pixel' : ''}
-              />
+              {(movie) => (
+                <Preview
+                  movie={movie}
+                  speed={speed()}
+                  alt={movie === original ? '原始 GIF' : '循环 GIF 预览'}
+                />
+              )}
             </Show>
           </div>
           <div class="summary">
@@ -250,7 +265,7 @@ export function Editor(props: Props) {
             {(ready) => (
               <a class="primary download" href={ready().url} download={filename()}>
                 <Icon name="download" />
-                下载循环 GIF <small>{size(ready().bytes)}</small>
+                下载循环 GIF <small>{size(ready().gif.size)}</small>
               </a>
             )}
           </Show>
@@ -264,6 +279,7 @@ export function Editor(props: Props) {
             <button
               class="reset"
               onClick={() => {
+                setSpeed(1)
                 setInterpolation(0)
                 wanted = { index: 0, interpolation: 0 }
                 update(defaults)

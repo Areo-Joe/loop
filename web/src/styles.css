@@ -556,6 +556,35 @@ dialog {
 .panel-title {
   min-height: 38px;
 }
+.player {
+  container-type: inline-size;
+}
+.player .panel-title {
+  gap: 10px;
+  white-space: nowrap;
+}
+.speed {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 76px;
+  height: 36px;
+  border: 1.5px solid var(--ink);
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  touch-action: manipulation;
+}
+.speed:hover,
+.speed.active {
+  background: #ffef98;
+}
+.speed:active {
+  background: var(--yellow);
+}
 .segment {
   border: 1.5px solid;
   border-radius: 8px;
@@ -583,7 +612,7 @@ dialog {
   border-radius: 10px;
   margin-top: 17px;
 }
-.canvas img {
+.canvas :is(img, canvas) {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -591,8 +620,15 @@ dialog {
   object-fit: contain;
   display: block;
 }
-.canvas img.pixel {
+.canvas .pixel {
   image-rendering: pixelated;
+}
+.canvas .playback-error {
+  position: absolute;
+  bottom: 6px;
+  background: var(--paper);
+  border-radius: 5px;
+  padding: 4px 8px;
 }
 .progress,
 .empty {
@@ -1023,6 +1059,25 @@ input[type='range']::-moz-range-thumb {
   }
   .guide .x {
     top: 23px;
+  }
+}
+@container (max-width: 340px) {
+  .player .panel-title {
+    gap: 6px;
+  }
+  .player h2 {
+    font-size: 16px;
+  }
+  .speed svg {
+    display: none;
+  }
+  .speed {
+    width: 54px;
+    height: 33px;
+  }
+  .segment button {
+    padding-inline: 7px;
+    font-size: 13px;
   }
 }
 @media (max-width: 395px) {
