@@ -1,6 +1,7 @@
 // Original indexed-pixel illustrations. Rendered ahead of time, not in the client.
 import gifenc from 'gifenc'
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { milkFrog } from './milk-frog.mjs'
 const out = new URL('../public/art/', import.meta.url)
 mkdirSync(out, { recursive: true })
 let W, H, pixels, colors, seed
@@ -79,7 +80,8 @@ function gif(name, w, h, n, delay, draw, sample = false) {
     pixels = new Uint8Array(w * h)
     colors = new Map()
     seed = 4838
-    draw(sample && i === n - 1 ? 0 : (i * tau) / (sample ? n - 1 : n))
+    const frame = sample && i === n - 1 ? 0 : i
+    draw((frame * tau) / (sample ? n - 1 : n), frame)
     if (colors.size > 256) throw Error('palette')
     const palette = Array.from(colors.keys(), (c) => c.match(/../g).map((x) => parseInt(x, 16)))
     gif.writeFrame(pixels, w, h, { palette, delay, repeat: 0 })
@@ -505,61 +507,7 @@ function pond(t) {
   ])
     star(x, y, 'fffabe', 2 + round(sin(t + x)))
 }
-function runner(t) {
-  sky([
-    [48, 'ffc565'],
-    [H, 'ffe597'],
-  ])
-  for (let i = 0; i < 18; i++)
-    rect((rng(W) + W - round((W * t) / tau)) % W, rng(48), 4 + rng(20), 2, 'ffe19e')
-  for (let i = 0; i < 5; i++)
-    clouds(((i * 36 + 180 - round((36 * t) / tau)) % 180) - 18, 42 + (i % 2) * 2, 12, 'fff0cf', 'ffdb8b')
-  rect(0, 60, W, 20, 'fca553')
-  for (let i = 0; i < 35; i++)
-    rect((rng(W) + W - round((W * t) / tau)) % W, 60 + rng(20), 1 + rng(9), 2, 'e87645')
-  oval(72, 64, 26, 3, 'bd583d')
-  const y = round(17 + 2 * cos(t * 4))
-  for (let i = 0; i < 2; i++) {
-    const a = 2 * t + i * PI
-    for (const x of [46, 65]) {
-      const direction = x < 55 ? -1 : 1
-      const paw = x + direction * round(2 + 10 * sin(a))
-      const h = y + round(36 + 2 * cos(a))
-      line(x, y + 29, paw, h, catColors.X, 10)
-      rect(paw, h + 3, 12, 7, catColors.X)
-      line(x + 2, y + 30, paw + 2, h + 1, i ? catColors.o : catColors.d, 6)
-      rect(paw + 2, h + 5, 8, 3, i ? catColors.w : catColors.l)
-    }
-  }
-  sprite(
-    30,
-    y,
-    [
-      '....................X......X......',
-      '...................XoX....XoX.....',
-      '..................XoloXXXXodoX....',
-      '...XXXX...........XloooddoodoX....',
-      '..XllllX.........XlooooddoodooX...',
-      '.XloodoX.........XloooooooooooX...',
-      'XlooXXX..........XooXoooooooXoX...',
-      'XloX.............XooXoooooooXoX...',
-      'XloX.....XXXXXXX.XoppowwXwwoppoX..',
-      'XoodXXXXXlllllllXoowwwwwwwwwwwX...',
-      '.XooooolldoodoodoXoowwwwwwwwwX....',
-      '..XoooooodoodooodoXooooooooXX.....',
-      '...XXXoooooooooooooXXXXXXXX.......',
-      '.....XoooooooooooowwwoooX.........',
-      '.....XooooooowwwwwwwwwooX.........',
-      '.....XdoooowwwwwwwwwwwoX..........',
-      '......XdoowwwwwwwwwwooX...........',
-      '.......XXXXXXXXXXXXXXX............',
-    ],
-    catColors,
-    2,
-  )
-  for (let i = 0; i < 3; i++) rect(13 + i * 7, 52 + 5 * i, 3 + i * 3, 2, white)
-}
-gif('dash', 144, 80, 25, 60, runner, true)
+gif('milk-frog', 144, 80, 55, 60, milkFrog({ rect, oval, line, sprite, star, clouds }), true)
 gif('sunset', 144, 80, 33, 80, coast, true)
 gif('orbit', 144, 80, 29, 70, space, true)
 gif('lily', 144, 80, 21, 90, pond, true)

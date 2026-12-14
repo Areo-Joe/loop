@@ -137,7 +137,8 @@ test('all samples on a phone-sized screen', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)
   expect(await fits()).toBe(true)
-  for (const [i, frames] of [25, 33, 29, 21].entries()) {
+  await expect(page.locator('.sample').first()).toHaveAccessibleName('使用示例：奶蛙')
+  for (const [i, frames] of [55, 33, 29, 21].entries()) {
     await page.locator('.sample').nth(i).click()
     await expect(page.locator('.fileinfo')).toContainText('共 ' + frames + ' 帧')
     await expect(page.locator('a.download')).toBeVisible()

@@ -8,7 +8,7 @@ import './styles.css'
 const base = import.meta.env.BASE_URL
 const repo = 'https://github.com/Areo-Joe/loop'
 const samples = [
-  ['dash', '橘猫快跑'],
+  ['milk-frog', '奶蛙'],
   ['sunset', '海边日落'],
   ['orbit', '星际旅行'],
   ['lily', '池塘小憩'],
