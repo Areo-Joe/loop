@@ -57,12 +57,12 @@ fn analyze_input() -> (String, @lib.LoopAnalysis)? raise {
     options=[
       @argparse.OptionArg(
         "sort",
-        default_values=["similarity"],
+        default_values=["gap"],
         about="降序排列依据，similarity 按相似度，gap 按帧间隔",
       ),
       @argparse.OptionArg(
         "threshold",
-        default_values=["95"],
+        default_values=["90"],
         about="最低相似度，含边界（0–100）",
       ),
       @argparse.OptionArg(

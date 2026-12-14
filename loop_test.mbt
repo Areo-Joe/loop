@@ -49,6 +49,21 @@ test "all non-adjacent matches, half-open duration, longest first on ties" {
 }
 
 ///|
+test "defaults filter at 90 percent and rank larger gaps first" {
+  let black = patch(0, [0, 0], [@color.black, @color.white])
+  // Compared with black, these greys score 90.20% and 89.80%.
+  let near = patch(0, [0, 0], [{ r: 25, g: 25, b: 25, a: 255, }, @color.white])
+  let far = patch(0, [0, 0], [{ r: 26, g: 26, b: 26, a: 255, }, @color.white])
+  let data = animation([black, black, near, far], [1, 1, 1, 1], [])
+  let expected = [(0, 2), (0, 1), (2, 3), (1, 2)]
+  assert_eq(@loop.find_loops(data).map(p => (p.start, p.end)), expected)
+  assert_eq(
+    @loop.analyze_gif(data).matches.map(p => (p.start, p.end)),
+    expected,
+  )
+}
+
+///|
 test "near matches pass inclusively and 100 requires identical pixels" {
   let a = patch(0, [0, 0], [@color.black, @color.white])
   let grey : @color.RGBA = { r: 51, g: 51, b: 51, a: 255, }
@@ -120,8 +135,8 @@ test "gap takes priority over score and duration, retaining all matching pairs" 
     (1, 2),
   ])
   assert_eq(@gif.decode_all(report.export_gif(1)).delays, [1, 50])
-  let default_order = @loop.find_loops(data, threshold=0)
-  assert_eq((default_order[0].start, default_order[0].end), (2, 3))
+  let by_similarity = @loop.find_loops(data, threshold=0, sort=Similarity)
+  assert_eq((by_similarity[0].start, by_similarity[0].end), (2, 3))
 }
 
 ///|

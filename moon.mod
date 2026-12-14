@@ -15,9 +15,9 @@ version = "0.1.0"
 
 readme = "README.mbt.md"
 
-repository = ""
+repository = "https://github.com/Areo-Joe/loop"
 
-license = "Apache-2.0"
+license = "MIT"
 
 keywords = [ ]
 

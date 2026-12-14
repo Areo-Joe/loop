@@ -27,9 +27,9 @@ pub(all) enum SortOrder {
 /// 100, with 100 reserved for identical visible pixels.
 pub fn find_loops(
   data : Bytes,
-  threshold~ : Double = 95.0,
+  threshold~ : Double = 90.0,
   min_frames~ : Int32 = 1,
-  sort~ : SortOrder = Similarity,
+  sort~ : SortOrder = Gap,
 ) -> Array[LoopMatch] raise {
   analyze_gif(data, threshold~, min_frames~, sort~).matches
 }
@@ -38,9 +38,9 @@ pub fn find_loops(
 /// Report the total number of input frames even when no pairs qualify.
 pub fn analyze_gif(
   data : Bytes,
-  threshold~ : Double = 95.0,
+  threshold~ : Double = 90.0,
   min_frames~ : Int32 = 1,
-  sort~ : SortOrder = Similarity,
+  sort~ : SortOrder = Gap,
 ) -> LoopAnalysis raise {
   guard threshold >= 0.0 && threshold <= 100.0 else {
     raise Failure("--threshold 必须是 0 到 100 之间的数值")
