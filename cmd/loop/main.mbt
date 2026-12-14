@@ -28,10 +28,22 @@ fn[T] exit_with_error(err : Error) -> T {
 }
 
 ///|
+#cfg(target="native")
+let usage = "查找相似帧对。↑↓ 选择，←→ 翻页，Enter 预览，再按 Enter 保存到 ~/Pictures/loop/，Esc 返回。"
+
+///|
+#cfg(target="wasm")
+let usage = "查找相似帧对。输入序号并回车导出到 ~/Pictures/loop/，n 下一页，p 上一页，q 退出。"
+
+///|
+#cfg(any(target="js", target="wasm-gc"))
+let usage = "查找相似帧对，列出全部候选后退出。"
+
+///|
 fn analyze_input() -> (String, @lib.LoopAnalysis)? raise {
   let args = @argparse.Command(
     "loop",
-    about="查找相似帧对。输入 v 序号 预览循环，输入序号将 GIF 保存到 ~/Pictures/loop/。",
+    about=usage,
     flags=[
       @argparse.FlagArg("list", about="只列出全部候选，直接退出"),
     ],

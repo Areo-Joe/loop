@@ -7,24 +7,44 @@ extern "C" fn isatty(fd : Int32) -> Int32 = "isatty"
 extern "C" fn isatty(fd : Int32) -> Int32 = "_isatty"
 
 ///|
-#cfg(target="wasm")
-fn isatty(_fd : Int32) -> Int32 {
-  1
+async fn select_loop(path : String, report : @lib.LoopAnalysis) -> Unit {
+  guard choose_loop(report) is Some(index) else { return }
+  let pair = report.matches[index]
+  let gif = report.export_gif(index)
+  let saved = save_loop(path, pair, gif)
+  println(
+    "已保存 \{saved}（\{pair.end - pair.start} 帧，\{pair.duration_ms} ms）",
+  )
 }
 
 ///|
-async fn select_loop(path : String, report : @lib.LoopAnalysis) -> Unit {
-  let count = report.matches.length()
-  let interactive = isatty(0) != 0
-  if interactive && isatty(1) == 0 {
-    show_rows(report.matches, 0, count)
-    return
+#cfg(target="native")
+async fn choose_loop(report : @lib.LoopAnalysis) -> Int32? {
+  if isatty(0) == 0 {
+    return read_number(report, false)
   }
+  if isatty(1) == 0 {
+    show_rows(report.matches, 0, report.matches.length())
+    return None
+  }
+  browse(report)
+}
+
+///|
+#cfg(target="wasm")
+async fn choose_loop(report : @lib.LoopAnalysis) -> Int32? {
+  read_number(report, true)
+}
+
+///|
+/// Line-based selection for pipes, terminals without raw mode and WASM.
+async fn read_number(report : @lib.LoopAnalysis, interactive : Bool) -> Int32? {
+  let count = report.matches.length()
   let page_size = if interactive { 15 } else { count }
   let last_page = (count - 1) / page_size
   let mut page = 0
   let mut redraw = true
-  while true {
+  for ;; {
     if redraw {
       let start = page * page_size
       show_rows(report.matches, start, (start + page_size).min(count))
@@ -36,14 +56,12 @@ async fn select_loop(path : String, report : @lib.LoopAnalysis) -> Unit {
       redraw = false
     }
     if interactive {
-      @stdio.stderr.text.write(
-        "输入序号 1–\{count} 导出，v 序号预览，q 退出 > ",
-      )
+      @stdio.stderr.text.write("输入序号 1–\{count} 导出，q 退出 > ")
     }
-    guard @stdio.stdin.text.read_line() is Some(line) else { return }
+    guard @stdio.stdin.text.read_line() is Some(line) else { return None }
     let input = line.trim().to_lower()
     match input {
-      "q" | "" => return
+      "q" | "" => return None
       "n" if page < last_page => {
         page += 1
         redraw = true
@@ -54,46 +72,24 @@ async fn select_loop(path : String, report : @lib.LoopAnalysis) -> Unit {
       }
       _ => {
         let preview = input.strip_prefix("v")
-        let number = @string.parse_int(preview.unwrap_or(input).trim()) catch {
-          _ => 0
+        if preview is Some(_) {
+          if !interactive {
+            raise Failure("请在交互式终端中预览")
+          }
+          eprintln("文本模式无法预览，请输入序号直接导出。")
+          continue
         }
+        let number = @string.parse_int(input) catch { _ => 0 }
         guard number >= 1 && number <= count else {
           eprintln(
             "请输入 1–\{count} 之间的序号，或输入 q 退出。",
           )
           continue
         }
-        if preview is Some(_) {
-          if !interactive {
-            raise Failure("请在交互式终端中预览")
-          }
-          let save = preview_loop(report, number - 1) catch {
-            err => {
-              eprintln("预览失败（\{err}）")
-              continue
-            }
-          }
-          if !save {
-            continue
-          }
-        }
-        let pair = report.matches[number - 1]
-        let gif = report.export_gif(number - 1)
-        let saved = save_loop(path, pair, gif)
-        println(
-          "已保存 \{saved}（\{pair.end - pair.start} 帧，\{pair.duration_ms} ms）",
-        )
-        return
+        return Some(number - 1)
       }
     }
   }
-}
-
-///|
-#cfg(target="wasm")
-async fn preview_loop(_report : @lib.LoopAnalysis, _index : Int32) -> Bool {
-  @stdio.stderr.text.write("请使用 native 版本预览。\n")
-  false
 }
 
 ///|
