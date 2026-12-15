@@ -1,6 +1,7 @@
 import wasmURL from './generated/engine.wasm?url'
 import type { Request, Reply, Timeline } from './api'
 import type { InferenceRequest } from './rife-web'
+import type { RifeVersion } from './rife'
 
 interface Engine {
   memory: WebAssembly.Memory
@@ -9,6 +10,7 @@ interface Engine {
   count(): number
   field(index: number, column: number): number
   encode(index: number, interpolation: number): number
+  encode_abc(index: number, interpolation: number): number
   prepare(index: number, interpolation: number): number
   finish(external: number): number
   added(): number
@@ -122,24 +124,28 @@ async function analyze({ file, settings }: Extract<Request, { type: 'analyze' }>
 
 // ORT initialization and inference can't be aborted, and a failed backend can
 // stay failed for the lifetime of its JS realm. Keep only a healthy worker.
-let inference: { url: string; worker: Worker } | undefined
-let activeModel: { cancel(): void; update(count: number): void } | undefined
+type Session = {
+  worker: Worker
+  active?: { cancel(): void; update(count: number): void }
+}
+const sessions = new Map<RifeVersion, Session>()
 
-function stopInference() {
-  inference?.worker.terminate()
-  inference = undefined
+function stopInference(version: RifeVersion) {
+  const session = sessions.get(version)
+  session?.active?.cancel()
+  session?.worker.terminate()
+  sessions.delete(version)
 }
 
 type RenderResult = { rgb: Uint8Array; count: number } | 'no-adapter' | null
 
-async function render(url: string, pair: Uint8Array, wantedCount: number) {
-  if (inference?.url !== url) stopInference()
-  const cached = !!inference
-  inference ??= {
-    url,
+async function render(version: RifeVersion, base: string, pair: Uint8Array, wantedCount: number) {
+  const cached = sessions.get(version)
+  const session: Session = cached ?? {
     worker: new Worker(new URL('./rife-web.ts', import.meta.url), { type: 'module' }),
   }
-  const { worker } = inference
+  sessions.set(version, session)
+  const { worker } = session
   let runningCount: number | undefined
   function post(message: InferenceRequest) {
     worker.postMessage(message, message.type === 'infer' ? [message.pair.buffer] : [])
@@ -151,11 +157,8 @@ async function render(url: string, pair: Uint8Array, wantedCount: number) {
   let timeout: number | undefined
   try {
     return await new Promise<RenderResult>((resolve, reject) => {
-      activeModel = {
-        cancel() {
-          stopInference()
-          resolve(null)
-        },
+      session.active = {
+        cancel: () => resolve(null),
         update(next) {
           wantedCount = next
           if (runningCount) post({ type: 'model-count', count: next })
@@ -180,43 +183,45 @@ async function render(url: string, pair: Uint8Array, wantedCount: number) {
         } else reject(Error(typeof data === 'string' ? data : 'Invalid RIFE response'))
       }
       if (cached) infer()
-      else post({ type: 'load', url })
+      else post({ type: 'load', url: new URL('./models/rife_v' + version + '.onnx', base).href })
     })
   } finally {
     clearTimeout(timeout)
-    activeModel = undefined
+    session.active = undefined
     worker.onmessage = worker.onmessageerror = worker.onerror = null
   }
 }
 
 async function encode(job: Extract<Request, { type: 'encode' }>) {
-  const { index, interpolation, model } = job
-  if (!model || !interpolation) return { n: api.encode(index, interpolation) }
-  if (!('gpu' in navigator) || !navigator.gpu)
-    return { modelError: '当前浏览器不支持 WebGPU' }
-
+  const { index, interpolation, engine } = job
+  if (engine === 'standard' || !interpolation) return { n: api.encode(index, interpolation) }
+  if (engine === 'abc') return { n: api.encode_abc(index, interpolation) }
   const count = api.prepare(index, interpolation)
   if (count < 0) return { n: -1 }
   if (!count) return { n: api.finish(0), fallback: '透明或超大画面暂不支持 RIFE' }
+  if (!('gpu' in navigator) || !navigator.gpu)
+    return { modelError: '当前浏览器不支持 WebGPU' }
 
   try {
     // Transfer only the endpoints. The analyzed GIF stays in this worker.
     const pair = new Uint8Array(api.memory.buffer, api.output(), width * height * 6).slice()
-    const result = await render(model, pair, count)
+    const result = await render(engine, job.base, pair, count)
     if (!result) return
     if (result === 'no-adapter') {
-      stopInference()
+      stopInference(engine)
       return { modelError: '未找到可用的 WebGPU 适配器' }
     }
     // Keep the adopted count on this worker's job before replanning or
     // exporting, so failures and successes identify the same slider value.
     job.interpolation = result.count
-    if (count !== result.count && api.prepare(index, result.count) !== result.count) return { n: -1 }
+    // Other variants can use the single WASM session during inference.
+    // Restore our cached clip plan before writing RGB and finishing synchronously.
+    if (api.prepare(index, result.count) !== result.count) return { n: -1 }
     const { rgb } = result
     const start = api.input(rgb.length)
     new Uint8Array(api.memory.buffer, start, rgb.length).set(rgb)
   } catch (error) {
-    stopInference()
+    stopInference(engine)
     console.warn('RIFE', error)
     return { modelError: 'RIFE 加载或推理失败' }
   }
@@ -226,13 +231,14 @@ async function encode(job: Extract<Request, { type: 'encode' }>) {
 self.onmessage = async ({ data }: MessageEvent<Request>) => {
   try {
     if (data.type === 'analyze') return await analyze(data)
-    if (data.type === 'cancel-model') return activeModel?.cancel()
-    if (data.type === 'model-count') return activeModel?.update(data.count)
+    if (data.type === 'cancel-model') return stopInference(data.engine)
+    if (data.type === 'model-count') return sessions.get(data.engine)?.active?.update(data.count)
+    const { engine } = data
     const result = await encode(data)
-    if (!result) return send({ type: 'cancelled' })
+    if (!result) return send({ type: 'cancelled', engine })
     // The editor may already have another clip or engine queued.
     if (result.modelError !== undefined) {
-      return send({ type: 'model-error', message: result.modelError })
+      return send({ type: 'model-error', engine, message: result.modelError })
     }
     const { n, fallback } = result
     if (n < 0)
@@ -244,6 +250,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
     const gif = new Blob([bytes], { type: 'image/gif' })
     send({
       type: 'gif',
+      engine,
       gif,
       interpolation: data.interpolation,
       timeline: inspect(bytes, false),
@@ -254,6 +261,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
   } catch (error) {
     send({
       type: 'error',
+      engine: data.type === 'encode' ? data.engine : undefined,
       interpolation: data.type === 'encode' ? data.interpolation : null,
       message:
         error instanceof InputError ? error.message : '处理失败，请尝试较小的 GIF 或重新加载页面。',

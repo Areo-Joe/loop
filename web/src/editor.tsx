@@ -1,9 +1,9 @@
 import { createSignal, For, onCleanup, Show } from 'solid-js'
 import { Icon } from './icons'
-import { defaults, type Reply, type Request, type Settings } from './api'
-import { Preview, type Movie } from './preview'
+import { defaults, type Engine, type Reply, type Settings } from './api'
+import { createPlayback, PlaybackControls, Preview, type Movie } from './preview'
+import { createVariants, engines, label, type Output } from './variants'
 import { SortMenu } from './sort-menu'
-import type { RifeVersion } from './rife'
 
 type Analysis = Extract<Reply, { type: 'matches' }>
 type Props = { file: File; close: () => void; change: () => void; reject: (message: string) => void }
@@ -12,23 +12,66 @@ const speeds = [0.5, 1, 1.25, 1.5, 1.75, 2, 3]
 const size = (bytes: number) =>
   bytes >= 1048576 ? (bytes / 1048576).toFixed(2) + ' MB' : Math.ceil(bytes / 1024) + ' KB'
 const seconds = (ms: number) => (ms / 1000).toFixed(2) + ' s'
+const labelForFile = (engine: Engine) =>
+  engine === 'standard' || engine === 'abc' ? engine : 'rife-' + engine
+
+function Progress(props: { engine?: Engine; error?: string }) {
+  return (
+    <div class="progress" role="status">
+      <Show when={!props.error} fallback={props.error}>
+        <span class="loader" />
+        {!props.engine ? '正在匹配相似帧…' : props.engine === 'standard' || props.engine === 'abc'
+          ? '正在生成循环 GIF…' : '正在运行 ' + label(props.engine) + '，首次加载可能稍慢…'}
+      </Show>
+    </div>
+  )
+}
 
 export function Editor(props: Props) {
   const [settings, setSettings] = createSignal(defaults)
   const [report, setReport] = createSignal<Analysis>()
-  const [index, setIndex] = createSignal(0)
+  let worker: Worker | undefined
+  let timeout: number | undefined
+  const variants = createVariants(request => worker?.postMessage(request))
+  const view = variants.view
+  const index = () => view().index
+  const interpolation = () => view().interpolation
+  const [pendingCount, setPendingCount] = createSignal<number>()
+  const sliderCount = () => pendingCount() ?? interpolation()
   const [source, setSource] = createSignal(false)
   const [speed, setSpeed] = createSignal(1)
-  const [result, setResult] = createSignal<Movie & { added: number; duration: number; fallback?: string }>()
-  const [model, setModel] = createSignal<RifeVersion | null>(null)
-  const [modelFailure, setModelFailure] = createSignal('')
+  const player = createPlayback(speed)
+  const result = () => view().active.map(e => view().outputs[e]).find(output => output !== undefined)
+  // Keep the comparison columns in place while either slider is held.
+  // A failed model still leaves the active set and stops work immediately.
+  const [drag, setDrag] = createSignal<{ pointerId: number; columns: Engine[] }>()
+  const columns = () => drag()?.columns ?? view().active
+  const expanded = () => columns().length > 1
+  const comparing = () => expanded() && result()?.added !== 0
+  function beginDrag(event: PointerEvent) {
+    if (event.button !== 0 || !event.isPrimary || !expanded() || drag()) return
+    if (event.target instanceof HTMLInputElement && event.target.type === 'range') {
+      setDrag({ pointerId: event.pointerId, columns: view().active })
+    }
+  }
+  function endDrag(event: Event) {
+    if (event instanceof PointerEvent && event.pointerId !== drag()?.pointerId) return
+    if (event.type !== 'pointerup') setPendingCount(undefined)
+    setDrag(undefined)
+  }
+  window.addEventListener('pointerup', endDrag)
+  window.addEventListener('pointercancel', endDrag)
+  window.addEventListener('blur', endDrag)
+  onCleanup(() => {
+    window.removeEventListener('pointerup', endDrag)
+    window.removeEventListener('pointercancel', endDrag)
+    window.removeEventListener('blur', endDrag)
+  })
   const original: Movie = {
     url: URL.createObjectURL(props.file),
     gif: props.file,
     get timeline() { return report()?.timeline },
   }
-  const [interpolation, setInterpolation] = createSignal(0)
-  const [problem, setProblem] = createSignal('')
   const count = () => (report()?.pairs.length ?? 0) / 4
   // A three-frame clip is the shortest one with motion on both sides of
   // the cut. Keep every short match and let the user relax the filter.
@@ -52,70 +95,38 @@ export function Editor(props: Props) {
       { length: Math.min(pageSize, count() - page() * pageSize) },
       (_, i) => page() * pageSize + i,
     )
-  const filename = () => {
-    const base =
-      props.file.name.replace(/\.gif$/i, '') + '-' + selected().start + '-' + (selected().end - 1)
-    return base + (result()?.added ? '-plus' + result()!.added : '') + '.gif'
+  function filename(output: Output, compare = false) {
+    const base = props.file.name.replace(/\.gif$/i, '') + '-' + selected().start + '-' + (selected().end - 1)
+    const suffix = compare ? '-' + labelForFile(output.engine) : ''
+    return base + (output.added ? '-plus' + output.added : '') + suffix + '.gif'
   }
 
-  let worker: Worker | undefined
-  let timeout: number | undefined
-  let output: string | undefined
-  let wanted = { index: 0, interpolation: 0, model: model() }
-  let encoding: typeof wanted | undefined
-  let cancelling = false
-  function discard() {
-    if (output) URL.revokeObjectURL(output)
-    output = undefined
-    setResult(undefined)
-  }
-  function stop() {
+  function stop(reset = false) {
     clearTimeout(timeout)
     worker?.terminate()
     worker = undefined
-    encoding = undefined
-    discard()
+    variants.clear(reset)
   }
-  function post(message: Request) {
-    worker?.postMessage(message)
-  }
-  function encode() {
-    cancelling = false
-    encoding = wanted
-    const { index, interpolation, model } = wanted
-    post({
-      type: 'encode',
-      index,
-      interpolation,
-      model: model && interpolation
-        ? new URL('./models/rife_v' + model + '.onnx', document.baseURI).href
-        : undefined,
-    })
-  }
-  function isWanted(index: number, interpolation: number, model: RifeVersion | null) {
-    return index === wanted.index && interpolation === wanted.interpolation && model === wanted.model
-  }
-  function select(next: number, extra = wanted.interpolation, choice?: RifeVersion | null) {
+  function select(next: number, extra = interpolation()) {
     if (next < 0 || next >= count()) return
+    if (source() || next !== index() || extra !== interpolation()) player.rewind()
     setSource(false)
-    const version = choice === undefined ? wanted.model : choice
-    if (choice !== undefined || next !== wanted.index) setModelFailure('')
-    if (isWanted(next, extra, version) && !problem()) return
-    if (!cancelling && encoding?.model && encoding.interpolation) {
-      if (extra && encoding.model === version && encoding.index === next) {
-        post({ type: 'model-count', count: extra })
-      } else {
-        cancelling = true
-        post({ type: 'cancel-model' })
-      }
+    variants.select(next, extra)
+  }
+  function changeCount(value: number, commit = false) {
+    // Crossing zero with multiple engines changes the slider's own layout.
+    // Keep its live readout, but defer the layout switch until native change.
+    const crossesZero = (value === 0) !== (interpolation() === 0)
+    if (!commit && crossesZero && (expanded() || view().checked.length > 1)) {
+      setPendingCount(value)
+      return
     }
-    setProblem('')
-    discard()
-    wanted = { index: next, interpolation: extra, model: version }
-    setModel(version)
-    setInterpolation(extra)
-    setIndex(next)
-    if (!encoding) encode()
+    setPendingCount(undefined)
+    if (value !== interpolation()) select(index(), value)
+  }
+  function showOriginal(value: boolean) {
+    if (source() !== value) player.rewind()
+    setSource(value)
   }
 
   function start(options: Settings) {
@@ -132,54 +143,24 @@ export function Editor(props: Props) {
     }
     instance.onmessage = ({ data }: MessageEvent<Reply>) => {
       if (worker !== instance) return
-      if (data.type === 'model-error') {
-        // A failed model stays off until an explicit engine choice. Changing
-        // the frame count during initialization must not restart the timeout.
-        if (!cancelling) {
-          wanted = { ...wanted, model: null }
-          setModel(null)
-          setModelFailure(data.message)
-        }
-        encode()
-        return
-      }
-      // A pending load may have adopted a new count. Compare values so that
-      // moving the slider away and back can also reuse a completed result.
-      const stale = encoding && 'interpolation' in data && data.interpolation !== null &&
-        !isWanted(encoding.index, data.interpolation, encoding.model)
-      if (data.type === 'cancelled' || stale) {
-        encode()
-        return
-      }
-      switch (data.type) {
-        case 'matches':
-          setReport(data)
-          if (data.pairs.length) encode()
-          break
-        case 'gif': {
-          encoding = undefined
-          output = URL.createObjectURL(data.gif)
-          setResult({ url: output, ...data })
-          break
-        }
-        case 'error':
-          if (encoding) {
-            setProblem(data.message)
-            encoding = undefined
-          } else props.reject(data.message)
-      }
+      if (data.type === 'matches') {
+        setReport(data)
+        if (data.pairs.length) variants.select(0, interpolation())
+      } else if (data.type === 'error' && !data.engine) {
+        props.reject(data.message)
+      } else variants.receive(data)
     }
-    post({ type: 'analyze', file: props.file, settings: options })
+    instance.postMessage({ type: 'analyze', file: props.file, settings: options })
   }
-  function update(change: Partial<Settings>) {
+  function update(change: Partial<Settings>, reset = false) {
     const next = { ...settings(), ...change }
-    stop()
+    setDrag(undefined)
+    setPendingCount(undefined)
+    player.rewind(reset)
+    stop(reset)
     setReport(undefined)
     setSettings(next)
     setSource(false)
-    setIndex(0)
-    setProblem('')
-    wanted = { ...wanted, index: 0 }
     timeout = window.setTimeout(() => start(next), 180)
   }
   onCleanup(() => {
@@ -214,10 +195,10 @@ export function Editor(props: Props) {
           更换 GIF
         </button>
       </div>
-      <div class="workspace">
-        <section class="player box">
+      <div class={expanded() ? 'workspace comparing' : 'workspace'}>
+        <section class="player box" onPointerDown={beginDrag}>
           <div class="panel-title">
-            <h2>动图预览</h2>
+            <h2>{comparing() && !source() ? '同步对比' : '动图预览'}</h2>
             <button
               type="button"
               class={speed() === 1 ? 'speed' : 'speed active'}
@@ -229,45 +210,86 @@ export function Editor(props: Props) {
               {speed()}×
             </button>
             <div class="segment">
-              <button aria-pressed={source() ? 'true' : 'false'} onClick={() => setSource(true)}>
+              <button aria-pressed={source() ? 'true' : 'false'} onClick={() => showOriginal(true)}>
                 原图
               </button>
-              <button aria-pressed={source() ? 'false' : 'true'} onClick={() => setSource(false)}>
+              <button aria-pressed={source() ? 'false' : 'true'} onClick={() => showOriginal(false)}>
                 循环效果
               </button>
             </div>
           </div>
-          <div class="canvas">
-            <Show
-              when={source() ? original : result()}
-              keyed
-              fallback={
-                <div class="progress" role="status">
+          <Show
+            when={comparing() && !source()}
+            fallback={
+              <div class="canvas">
+                <Show
+                  when={source() ? original : result()}
+                  keyed
+                  fallback={
+                    <Progress
+                      error={view().errors[view().active[0]] || (report() && !count() ? '暂无循环片段' : '')}
+                      engine={report() ? view().active[0] : undefined}
+                    />
+                  }
+                >
+                  {(movie) => (
+                    <Preview
+                      movie={movie}
+                      player={player}
+                      alt={movie === original ? '原始 GIF' : '循环 GIF 预览'}
+                    />
+                  )}
+                </Show>
+              </div>
+            }
+          >
+            <div class="comparison" style={{ '--columns': columns().length }}>
+              <For each={columns()}>
+                {(engine) => (
                   <Show
-                    when={problem() || (report() && !count())}
+                    when={view().outputs[engine]}
+                    keyed
                     fallback={
-                      <>
-                        <span class="loader" />
-                        {!report() ? '正在匹配相似帧…' : interpolation() && model()
-                          ? '正在运行 RIFE ' + model() + '，首次加载可能稍慢…'
-                          : '正在生成循环 GIF…'}
-                      </>
+                      <div class="variant">
+                        <div class="canvas">
+                          <Progress
+                            engine={report() ? engine : undefined}
+                            error={view().errors[engine] || view().notices[engine] ||
+                              (report() && !count() ? '暂无循环片段' : '')}
+                          />
+                        </div>
+                        <div class="caption"><b>{label(engine)}</b></div>
+                      </div>
                     }
                   >
-                    {problem() || '暂无循环片段'}
+                    {(output) => (
+                      <a
+                        class="variant"
+                        href={output.url}
+                        download={filename(output, true)}
+                        aria-label={'下载 ' + label(engine) + ' GIF'}
+                      >
+                        <div class="canvas">
+                          <Preview movie={output} player={player} alt={label(engine) + ' 循环预览'} />
+                          <span class="save"><Icon name="download" size={16} />下载 GIF</span>
+                        </div>
+                        <div class="caption">
+                          <b>{label(engine)}</b>
+                          <span>{size(output.gif.size)}</span>
+                          <Icon name="download" size={15} />
+                        </div>
+                      </a>
+                    )}
                   </Show>
-                </div>
-              }
-            >
-              {(movie) => (
-                <Preview
-                  movie={movie}
-                  speed={speed()}
-                  alt={movie === original ? '原始 GIF' : '循环 GIF 预览'}
-                />
-              )}
-            </Show>
-          </div>
+                )}
+              </For>
+            </div>
+          </Show>
+          <PlaybackControls
+            player={player}
+            start={source() || !count() ? 0 : selected().start}
+            added={source() ? 0 : result()?.added ?? 0}
+          />
           <div class="summary">
             <Show
               when={count() > 0}
@@ -287,60 +309,72 @@ export function Editor(props: Props) {
               </span>
             </Show>
           </div>
-          <Show when={count() > 0}>
+          <Show when={count() > 0 || expanded()}>
             <div class="seam">
               <label class="seam-slider">
                 <b>接缝插帧</b>
                 <input
                   type="range"
                   aria-label="插帧数量"
-                  aria-valuetext={interpolation() === 0 ? '0 帧，已关闭' : interpolation() + ' 帧'}
+                  disabled={!count()}
+                  aria-valuetext={sliderCount() === 0 ? '0 帧，已关闭' : sliderCount() + ' 帧'}
                   min="0"
                   max="8"
-                  value={interpolation()}
-                  style={{ '--value': (interpolation() / 8) * 100 + '%' }}
-                  onInput={(e) => select(index(), e.currentTarget.valueAsNumber)}
+                  value={sliderCount()}
+                  style={{ '--value': (sliderCount() / 8) * 100 + '%' }}
+                  onInput={e => changeCount(e.currentTarget.valueAsNumber)}
+                  onChange={e => changeCount(e.currentTarget.valueAsNumber, true)}
+                  onPointerCancel={() => setPendingCount(undefined)}
+                  onBlur={() => setPendingCount(undefined)}
                 />
-                <b>{interpolation()} 帧</b>
+                <b>{sliderCount()} 帧</b>
               </label>
               <Show when={interpolation() > 0}>
-                <div class="segment engines" role="group" aria-label="插帧引擎">
-                  <For each={[null, '4.25', '4.26'] as const}>
-                    {(version) => (
-                      <button
-                        type="button"
-                        aria-pressed={model() === version ? 'true' : 'false'}
-                        onClick={() => select(index(), interpolation(), version)}
-                      >
-                        {version ? 'RIFE ' + version : '标准'}
-                      </button>
+                <div class="engines" role="group" aria-label="插帧引擎">
+                  <For each={engines}>
+                    {(engine) => (
+                      <label title={engine === 'abc' ? '用接缝前后各两帧估计弧线和速度变化，证据不足时沿用直线轨迹' : undefined}>
+                        <input
+                          type="checkbox"
+                          checked={view().checked.includes(engine)}
+                          disabled={!count() || (view().checked.length === 1 && view().checked[0] === engine)}
+                          onChange={() => {
+                            showOriginal(false)
+                            variants.toggle(engine)
+                          }}
+                        />
+                        <span><Icon name="check" size={13} /></span>
+                        {label(engine)}
+                      </label>
                     )}
                   </For>
                 </div>
-                <Show when={result()?.added && (modelFailure() || result()?.fallback)}>
-                  <small role="status">{modelFailure() || result()?.fallback}，已使用标准插帧</small>
-                </Show>
+                <For each={Object.values(view().notices)}>
+                  {(message) => <small role="status">{message}</small>}
+                </For>
               </Show>
               <Show when={interpolation() > 0 && result()?.added === 0}>
                 <small role="status">首尾画面相同，无需插帧</small>
               </Show>
             </div>
           </Show>
-          <Show
-            when={result()}
-            fallback={
-              <button class="primary download" disabled>
-                <Icon name="download" />
-                下载循环 GIF
-              </button>
-            }
-          >
-            {(ready) => (
-              <a class="primary download" href={ready().url} download={filename()}>
-                <Icon name="download" />
-                下载循环 GIF <small>{size(ready().gif.size)}</small>
-              </a>
-            )}
+          <Show when={!comparing()}>
+            <Show
+              when={result()}
+              fallback={
+                <button class="primary download" disabled>
+                  <Icon name="download" />
+                  下载循环 GIF
+                </button>
+              }
+            >
+              {(ready) => (
+                <a class="primary download" href={ready().url} download={filename(ready())}>
+                  <Icon name="download" />
+                  下载循环 GIF <small>{size(ready().gif.size)}</small>
+                </a>
+              )}
+            </Show>
           </Show>
         </section>
         <section class="choices box">
@@ -353,11 +387,7 @@ export function Editor(props: Props) {
               class="reset"
               onClick={() => {
                 setSpeed(1)
-                setInterpolation(0)
-                setModel(null)
-                setModelFailure('')
-                wanted = { index: 0, interpolation: 0, model: null }
-                update(defaults)
+                update(defaults, true)
               }}
             >
               <Icon name="reset" size={15} />

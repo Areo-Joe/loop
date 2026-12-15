@@ -44,9 +44,9 @@ test('pick a local file, switch clips and download the selected animation', asyn
   await expect(page.locator('.pair')).toHaveCount(3)
   await expect(page.locator('a.download')).toHaveAttribute('download', '测试-3-5.gif')
   await page.getByText('原图', { exact: true }).click()
-  await expect(page.getByAltText('原始 GIF')).toBeVisible()
+  await expect(page.getByRole('img', { name: '原始 GIF' })).toBeVisible()
   await page.locator('.pair').nth(2).click()
-  await expect(page.getByAltText('循环 GIF 预览')).toBeVisible()
+  await expect(page.getByRole('img', { name: '循环 GIF 预览' })).toBeVisible()
   await expect(page.locator('a.download')).toHaveAttribute('download', '测试-1-3.gif')
   const event = page.waitForEvent('download')
   await page.locator('a.download').click()
@@ -351,6 +351,237 @@ function slidingGif(tailDelay = 60) {
   return { name: 'slide.gif', mimeType: 'image/gif', buffer: Buffer.from(writer.bytes()) }
 }
 
+const engine = (page, name) => page.getByRole('checkbox', { name, exact: true })
+const variant = (page, name) => page.getByRole('link', { name: '下载 ' + name + ' GIF' })
+
+test.describe('touch comparison', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 800 } })
+  test('touching the scrubber pauses and allows single-frame adjustments', async ({ page }) => {
+    await page.locator('input[type=file]').setInputFiles(slidingGif())
+    await page.getByLabel('插帧数量').fill('3')
+    await engine(page, 'ABC 曲线').tap()
+    await expect(page.locator('.comparison canvas:visible')).toHaveCount(2)
+    const bar = page.getByLabel('播放进度')
+    await bar.tap()
+    await expect(bar).toHaveValue('3')
+    await expect(page.getByRole('button', { name: '播放', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '下一帧' }).tap()
+    await expect(bar).toHaveValue('4')
+    await expect(page.locator('.frame-label')).toHaveText('补帧 1')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  })
+
+  test('tap a preview to download it after changing the matching settings', async ({ page }) => {
+    await page.locator('input[type=file]').setInputFiles(slidingGif())
+    await page.getByLabel('插帧数量').fill('2')
+    await engine(page, 'ABC 曲线').tap()
+    await expect(page.locator('a.variant')).toHaveCount(2)
+    await page.getByLabel('最低相似度').fill('70')
+    await expect(page.locator('a.variant')).toHaveCount(2)
+    await expect(engine(page, 'ABC 曲线')).toBeChecked()
+    const pending = page.waitForEvent('download')
+    await variant(page, 'ABC 曲线').tap()
+    expect((await pending).suggestedFilename()).toBe('slide-0-3-plus2-abc.gif')
+  })
+})
+
+test('compare ABC and standard locally and download the corresponding GIF from each preview', async ({ page }) => {
+  const downloads = []
+  page.on('request', r => {
+    if (/\.onnx|ort-wasm-/.test(r.url())) downloads.push(r.url())
+  })
+  await page.setViewportSize({ width: 320, height: 740 })
+  const writer = gifenc.GIFEncoder()
+  for (const [x, top] of [[40, 24], [48, 30], [16, 30], [24, 24], [40, 24]]) {
+    const pixels = new Uint8Array(96 * 64)
+    for (let y = top; y < top + 16; y++) pixels.fill(1, y * 96 + x, y * 96 + x + 16)
+    writer.writeFrame(pixels, 96, 64, { palette: [[34, 51, 68], [255, 112, 32]], delay: 60 })
+  }
+  writer.finish()
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'arc.gif', mimeType: 'image/gif', buffer: Buffer.from(writer.bytes()),
+  })
+  await page.getByLabel('插帧数量').fill('1')
+  const download = page.locator('a.download')
+  async function exported(link = download) {
+    return link.evaluate(async el => {
+      const data = await (await fetch(el.href)).arrayBuffer()
+      const decoder = new ImageDecoder({ type: 'image/gif', data })
+      const { image } = await decoder.decode({ frameIndex: 4 })
+      const ctx = new OffscreenCanvas(96, 64).getContext('2d')
+      ctx.drawImage(image, 0, 0)
+      const column = ctx.getImageData(40, 0, 1, 64).data
+      const top = column.findIndex((v, i) => i % 4 === 0 && v === 255) / 4
+      image.close()
+      decoder.close()
+      return { bytes: Array.from(new Uint8Array(data)), top }
+    })
+  }
+  await expect(download).toHaveAttribute('download', 'arc-0-3-plus1.gif')
+  const baseline = await exported()
+  const url = await download.getAttribute('href')
+  expect(baseline.top).toEqual(24)
+  const engines = page.getByRole('group', { name: '插帧引擎' })
+  expect(await engines.evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true)
+  const abc = engine(page, 'ABC 曲线')
+  const standard = engine(page, '标准')
+  await expect(standard).toBeDisabled()
+  await abc.check()
+  await expect(standard).toBeChecked()
+  await expect(download).toHaveCount(0)
+  await expect(variant(page, '标准')).toHaveAttribute('href', url)
+  await expect(page.locator('.variant canvas:visible')).toHaveCount(2)
+  for (const [name, suffix, top] of [['标准', 'standard', 24], ['ABC 曲线', 'abc', 22]]) {
+    const link = variant(page, name)
+    const output = await exported(link)
+    expect(output.top).toBe(top)
+    await link.hover()
+    await expect(link.locator('.save')).toHaveCSS('opacity', '1')
+    const pending = page.waitForEvent('download')
+    if (suffix === 'standard') await link.press('Enter')
+    else await link.locator('canvas').click()
+    const file = await pending
+    expect(file.suggestedFilename()).toBe('arc-0-3-plus1-' + suffix + '.gif')
+    expect([...await readFile(await file.path())]).toEqual(output.bytes)
+  }
+  await abc.uncheck()
+  await expect(download).toHaveAttribute('href', url)
+  expect(await exported()).toEqual(baseline)
+  expect(downloads).toEqual([])
+})
+
+test('dragging from zero with multiple engines keeps the full slider range', async ({ page }) => {
+  await page.locator('input[type=file]').setInputFiles(slidingGif())
+  const slider = page.getByLabel('插帧数量')
+  await slider.fill('3')
+  await engine(page, 'ABC 曲线').check()
+  for (const width of [1210, 820, 775]) {
+    await page.setViewportSize({ width, height: 1050 })
+    await expect(page.locator('a.variant')).toHaveCount(2)
+    for (const end of [0, 8]) {
+      const box = await slider.boundingBox()
+      const left = box.x + 10
+      const span = box.width - 20
+      const y = box.y + box.height / 2
+      await page.mouse.move(left + span * Number(await slider.inputValue()) / 8, y)
+      await page.mouse.down()
+      await page.mouse.move(left + span * end / 8, y, { steps: 24 })
+      await page.mouse.up()
+      await expect(slider).toHaveValue(String(end))
+      if (end === 0) await expect(page.locator('a.download')).toHaveAttribute('download', 'slide-0-3.gif')
+      else await expect(page.locator('a.variant[download*="-plus8-"]')).toHaveCount(2)
+    }
+  }
+})
+
+test('dragging pauses at a frame, keyboard stepping and playback cross the seam', async ({ page }) => {
+  await page.clock.install({ time: new Date('2025-01-01T00:00:00Z') })
+  await page.clock.pauseAt(new Date('2025-01-01T00:01:00Z'))
+  await page.locator('input[type=file]').setInputFiles(slidingGif())
+  await page.getByLabel('插帧数量').fill('3')
+  const download = page.locator('a.download')
+  await expect(download).toHaveAttribute('download', 'slide-0-3-plus3.gif')
+  const url = await download.getAttribute('href')
+  const bar = page.getByRole('slider', { name: '播放进度' })
+  const button = name => page.getByRole('button', { name, exact: true })
+  const edge = () => page.locator('.canvas canvas').evaluate(el => {
+    const line = el.getContext('2d').getImageData(0, 15, 64, 1).data
+    return line.findIndex((v, i) => !(i % 4) && v === 255) / 4
+  })
+  await expect(bar).toHaveAttribute('step', '1')
+  await expect(bar).toHaveAttribute('max', '6')
+  await expect.poll(edge).toBe(20)
+  await page.clock.fastForward(80)
+  await expect(bar).toHaveValue('1')
+  await button('暂停').click()
+  await page.clock.fastForward(1200)
+  await expect.poll(edge).toBe(22)
+  await button('播放').click()
+  await page.clock.fastForward(45)
+  await expect.poll(edge).toBe(10) // 40 ms remained in the paused frame
+
+  const { x, y, width, height } = await bar.boundingBox()
+  await page.mouse.move(x + width / 2, y + height / 2)
+  await page.mouse.down()
+  await page.mouse.move(x + width - 2, y + height / 2, { steps: 8 })
+  await page.mouse.up()
+  await expect(button('播放')).toBeVisible()
+  await expect(bar).toHaveValue('6')
+  await expect(page.locator('.frame-label')).toHaveText('补帧 3')
+  await expect.poll(edge).toBe(18)
+  await page.clock.fastForward(600)
+  await expect(bar).toHaveValue('6')
+  await button('下一帧').click()
+  await expect.poll(edge).toBe(20)
+  await expect(page.locator('.frame-label')).toHaveText('原帧 0')
+  await button('上一帧').click()
+  await expect.poll(edge).toBe(18)
+  await bar.press('ArrowLeft')
+  await expect.poll(edge).toBe(16)
+  await bar.press('ArrowRight')
+  await expect.poll(edge).toBe(18)
+  await bar.press('Space')
+  await expect(button('暂停')).toBeVisible()
+  await page.clock.fastForward(65)
+  await expect.poll(edge).toBe(20)
+  await expect(download).toHaveAttribute('href', url)
+})
+
+const comparisonEdges = page => page.locator('.comparison canvas:visible').evaluateAll(canvases =>
+  canvases.map(el => {
+    const row = el.getContext('2d').getImageData(0, 15, 64, 1).data
+    return row.findIndex((red, i) => !(i % 4) && red === 255) / 4
+  }),
+)
+
+test('comparison stays in sync when a variant joins, the speed changes or the source is toggled', async ({ page }) => {
+  await page.clock.install({ time: new Date('2025-01-01T00:00:00Z') })
+  await page.clock.pauseAt(new Date('2025-01-01T00:01:00Z'))
+  await page.locator('input[type=file]').setInputFiles(slidingGif())
+  await page.getByLabel('插帧数量').fill('3')
+  await page.locator('a.download').waitFor()
+  await engine(page, 'ABC 曲线').check()
+  await expect(page.locator('a.variant')).toHaveCount(2)
+  const edges = () => comparisonEdges(page)
+  await page.clock.fastForward(133)
+  await expect.poll(edges).toEqual([10, 10])
+  await page.getByRole('button', { name: /预览倍速/ }).click()
+  await page.clock.fastForward(96)
+  await expect.poll(edges).toEqual([14, 14])
+  await page.clock.fastForward(144)
+  await expect.poll(edges).toEqual([20, 20])
+  const bar = page.getByLabel('播放进度')
+  await bar.fill('5')
+  await expect.poll(edges).toEqual([16, 16])
+  await engine(page, 'ABC 曲线').uncheck()
+  await expect(bar).toHaveValue('5')
+  await engine(page, 'ABC 曲线').check()
+  await expect.poll(edges).toEqual([16, 16])
+  await page.getByRole('button', { name: /预览倍速/ }).click()
+  await page.clock.fastForward(500)
+  await expect.poll(edges).toEqual([16, 16])
+  await page.getByRole('button', { name: '下一帧' }).click()
+  await expect.poll(edges).toEqual([18, 18])
+  const links = () => page.locator('a.variant').evaluateAll(all => all.map(a => a.href))
+  const urls = await links()
+  await page.getByText('原图', { exact: true }).click()
+  await expect(page.locator('.comparison')).toHaveCount(0)
+  await expect(bar).toHaveAttribute('max', '4')
+  await expect(bar).toHaveValue('0')
+  await page.getByText('循环效果', { exact: true }).click()
+  expect(await links()).toEqual(urls)
+  await page.getByLabel('插帧数量').fill('0')
+  await expect(page.locator('a.download')).toHaveAttribute('download', 'slide-0-3.gif')
+  await expect(page.locator('.comparison')).toHaveCount(0)
+  await page.getByLabel('插帧数量').fill('2')
+  await expect(page.locator('a.variant[download*="-plus2-"]')).toHaveCount(2)
+  await page.getByText('重置', { exact: true }).click()
+  await page.clock.fastForward(200) // matching settings are debounced for 180 ms
+  await page.getByLabel('插帧数量').fill('2')
+  await expect(engine(page, 'ABC 曲线')).not.toBeChecked()
+  await expect(page.locator('a.download')).toHaveAttribute('download', 'slide-0-3-plus2.gif')
+})
+
 test('preview speed follows the original and the interpolated GIF without changing the export', async ({
   page,
 }) => {
@@ -417,7 +648,7 @@ test('preview speed follows the original and the interpolated GIF without changi
   await expect(speed).toHaveText('1×')
 })
 
-test('variable delays and transparent partial frames stay composited at speed', async ({ page }) => {
+async function openPartialGif(page) {
   const writer = gifenc.GIFEncoder()
   const palette = [
     [0, 0, 0],
@@ -446,9 +677,6 @@ test('variable delays and transparent partial frames stay composited at speed', 
   })
   await expect(page.locator('.fileinfo')).toContainText('共 4 帧')
   await page.getByText('原图', { exact: true }).click()
-  const speed = page.getByRole('button', { name: /预览倍速/ })
-  for (let i = 0; i < 4; i++) await speed.press('Enter')
-  await expect(speed).toHaveText('2×')
   const canvas = page.locator('.canvas canvas')
   const pixels = () =>
     canvas.evaluate((el) => {
@@ -457,6 +685,79 @@ test('variable delays and transparent partial frames stay composited at speed', 
     })
   await expect(canvas).toBeVisible()
   await expect.poll(pixels).toBe('R..')
+  return pixels
+}
+
+// Hold one bitmap until another seek has superseded its draw.
+async function holdDecode(page, nth) {
+  await page.evaluate(n => {
+    const decode = window.createImageBitmap
+    window.createImageBitmap = async (...args) => {
+      if (--n === 0) {
+        window.createImageBitmap = decode
+        const fail = await new Promise(resolve => { window.releaseDecode = resolve })
+        if (fail) throw new Error('Failed to decode')
+        window.delayedBitmap = await decode(...args)
+        return window.delayedBitmap
+      }
+      return decode(...args)
+    }
+  }, nth)
+}
+
+test('an unmounted original cannot block the comparison or repaint it on completion', async ({ page }) => {
+  await page.locator('input[type=file]').setInputFiles(slidingGif())
+  await page.getByLabel('插帧数量').fill('3')
+  await engine(page, 'ABC 曲线').check()
+  await expect(page.locator('a.variant')).toHaveCount(2)
+  const bar = page.getByLabel('播放进度')
+  await bar.fill('2')
+  await expect.poll(() => comparisonEdges(page)).toEqual([10, 10])
+  await holdDecode(page, 1)
+  await page.getByText('原图', { exact: true }).click()
+  await page.waitForFunction(() => !!window.releaseDecode)
+  await page.getByText('循环效果', { exact: true }).click()
+  await bar.fill('5')
+  await expect.poll(() => comparisonEdges(page)).toEqual([16, 16])
+  await page.evaluate(() => window.releaseDecode(false))
+  await page.waitForFunction(() => window.delayedBitmap?.width === 0)
+  await expect(bar).toHaveValue('5')
+  expect(await comparisonEdges(page)).toEqual([16, 16])
+})
+
+test('seeking to a partially composited frame preserves its restore pixels', async ({ page }) => {
+  const pixels = await openPartialGif(page)
+  const bar = page.getByLabel('播放进度')
+  await holdDecode(page, 2)
+  await bar.fill('2')
+  await page.waitForFunction(() => !!window.releaseDecode, null, { polling: 20 })
+  await bar.fill('1')
+  await page.evaluate(() => window.releaseDecode(false))
+  await expect.poll(pixels).toBe('G..')
+  await bar.fill('2')
+  await expect.poll(pixels).toBe('RB.')
+})
+
+test('a superseded decode failure keeps the new seek paused and playable', async ({ page }) => {
+  const pixels = await openPartialGif(page)
+  const bar = page.getByLabel('播放进度')
+  await holdDecode(page, 1)
+  await bar.fill('1')
+  await page.waitForFunction(() => !!window.releaseDecode, null, { polling: 20 })
+  await bar.fill('2')
+  await page.evaluate(() => window.releaseDecode(true))
+  await expect(bar).toHaveValue('2')
+  await expect.poll(pixels).toBe('RB.')
+  await page.getByRole('button', { name: '播放', exact: true }).click()
+  await page.clock.fastForward(110)
+  await expect.poll(pixels).toBe('..R')
+})
+
+test('variable delays and transparent partial frames stay composited at speed', async ({ page }) => {
+  const pixels = await openPartialGif(page)
+  const speed = page.getByRole('button', { name: /预览倍速/ })
+  for (let i = 0; i < 4; i++) await speed.press('Enter')
+  await expect(speed).toHaveText('2×')
   for (const [ms, expected] of [
     [60, 'G..'],
     [120, 'G..'],
@@ -467,6 +768,43 @@ test('variable delays and transparent partial frames stay composited at speed', 
     await page.clock.fastForward(ms)
     await expect.poll(pixels).toBe(expected)
   }
+  const bar = page.getByLabel('播放进度')
+  for (const [frame, expected] of [['3', '..R'], ['2', 'RB.'], ['1', 'G..'], ['0', 'R..']]) {
+    await bar.fill(frame)
+    await expect.poll(pixels).toBe(expected)
+  }
+  await bar.evaluate(el => {
+    for (const index of [3, 0, 1, 3, 2]) {
+      el.value = String(index)
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+  })
+  await expect.poll(pixels).toBe('RB.')
+  await bar.press('Space')
+  await page.clock.fastForward(60)
+  await expect.poll(pixels).toBe('..R')
+})
+
+test('changing comparison mode preserves the remaining duration of a paused frame', async ({ page }) => {
+  await page.clock.install({ time: new Date('2025-01-01T00:00:00Z') })
+  await page.clock.pauseAt(new Date('2025-01-01T00:01:00Z'))
+  await page.locator('input[type=file]').setInputFiles(slidingGif(5000))
+  await page.getByLabel('插帧数量').fill('3')
+  await expect(page.getByLabel('播放进度')).toHaveAttribute('max', '6')
+  const label = page.locator('.frame-label')
+  // The first inserted frame starts at 5000 ms. Pause with 60 ms left.
+  await page.clock.fastForward(4940)
+  await expect(label).toHaveText('原帧 3')
+  await page.getByRole('button', { name: '暂停', exact: true }).click()
+  await engine(page, 'ABC 曲线').check()
+  await expect(page.locator('a.variant')).toHaveCount(2)
+  await page.clock.fastForward(1000)
+  await expect(label).toHaveText('原帧 3')
+  await page.getByRole('button', { name: '播放', exact: true }).click()
+  await page.clock.fastForward(40)
+  await expect(label).toHaveText('原帧 3')
+  await page.clock.fastForward(40)
+  await expect(label).toHaveText('补帧 1')
 })
 
 test('manual interpolation preserves a final pause in the preview and export', async ({ page }) => {
@@ -503,16 +841,17 @@ test('RIFE is opt-in and falls back to the same standard GIF if unavailable', as
   await expect(download).toHaveAttribute('download', 'slide-0-3-plus3.gif')
   const standard = await bytes()
   expect(models).toHaveLength(0)
-  await page.getByRole('button', { name: 'RIFE 4.25' }).click()
+  await engine(page, 'RIFE 4.25').click()
   await expect(page.locator('.seam')).toContainText('已使用标准插帧')
   expect(models).toHaveLength(1)
   expect(await bytes()).toEqual(standard)
-  await page.getByRole('button', { name: 'RIFE 4.26' }).click()
-  await page.getByRole('button', { name: '标准', exact: true }).click()
+  await engine(page, 'RIFE 4.26').click()
+  await expect(page.locator('.seam')).toContainText('RIFE 4.26')
+  await expect(engine(page, 'RIFE 4.26')).not.toBeChecked()
   await slider.fill('1')
   await expect(download).toHaveAttribute('download', 'slide-0-3-plus1.gif')
-  await expect(page.locator('.engines button[aria-pressed=true]')).toHaveText('标准')
-  await expect(page.locator('.seam')).not.toContainText('已使用标准插帧')
+  await expect(engine(page, '标准')).toBeChecked()
+  expect(models).toHaveLength(2)
   await slider.fill('0')
   await expect(page.locator('.engines')).toHaveCount(0)
 })
@@ -541,12 +880,12 @@ test('without an adapter RIFE skips both the model and ORT downloads', async ({ 
   await page.locator('input[type=file]').setInputFiles(slidingGif())
   const slider = page.getByLabel('插帧数量')
   await slider.fill('2')
-  await page.getByRole('button', { name: 'RIFE 4.25' }).click()
+  await engine(page, 'RIFE 4.25').click()
   await expect(page.locator('.seam')).toContainText('未找到可用的 WebGPU 适配器')
   await slider.fill('4')
   await expect(page.locator('a.download')).toHaveAttribute('download', 'slide-0-3-plus4.gif')
   await expect(page.locator('.seam')).toContainText('已使用标准插帧')
-  await page.getByRole('button', { name: 'RIFE 4.25' }).click()
+  await engine(page, 'RIFE 4.25').click()
   await expect(page.locator('.seam')).toContainText('未找到可用的 WebGPU 适配器')
   expect(requests).toEqual([])
 })
@@ -563,6 +902,7 @@ async function controlRife(page) {
         control.postMessage([data.type, data.count])
       }
       control.onmessage = ({ data }) => {
+        if (data === 'fail') return self.postMessage({ type: 'no-adapter' })
         if (data !== 'resume') return
         if (job.type === 'load') self.postMessage({ type: 'ready' })
         else self.postMessage(new Uint8Array(job.width * job.height * 3 * job.count))
@@ -577,8 +917,106 @@ async function controlRife(page) {
   return {
     jobs: () => page.evaluate(() => window.jobs),
     resume: () => page.evaluate(() => window.control.postMessage('resume')),
+    fail: () => page.evaluate(() => window.control.postMessage('fail')),
   }
 }
+
+test('a RIFE failure during a drag preserves the slider until release', async ({ page }) => {
+  await page.setViewportSize({ width: 1210, height: 1050 })
+  const { jobs, fail } = await controlRife(page)
+  await page.locator('input[type=file]').setInputFiles(slidingGif())
+  const slider = page.getByLabel('插帧数量')
+  await slider.fill('3')
+  await engine(page, 'RIFE 4.25').check()
+  await expect.poll(jobs).toEqual([['load', undefined]])
+  const { x, y, width, height } = await slider.boundingBox()
+  const move = value => page.mouse.move(x + 10 + (width - 20) * value / 8, y + height / 2, { steps: 5 })
+  await move(3)
+  await page.mouse.down()
+  await move(4)
+  await expect(slider).toHaveValue('4')
+  await fail()
+  await expect(page.locator('.seam')).toContainText('已使用标准插帧')
+  await expect(engine(page, 'RIFE 4.25')).not.toBeChecked()
+  await expect(page.locator('.workspace')).toHaveClass(/comparing/)
+  await move(8)
+  await page.mouse.up()
+  await expect(slider).toHaveValue('8')
+  await expect(page.locator('a.download')).toHaveAttribute('download', 'slide-0-3-plus8.gif')
+  await expect(page.locator('.workspace')).not.toHaveClass(/comparing/)
+})
+
+test('the two RIFE versions finish out of order and keep distinct exports alongside local variants', async ({ page }) => {
+  // Control when each model returns and give the two outputs visibly different pixels.
+  await page.route(rifeWorker, route => route.fulfill({
+    contentType: 'text/javascript',
+    body: `
+      const channel = new BroadcastChannel('compare')
+      let version, job
+      self.onmessage = ({ data }) => {
+        if (data.type === 'load') {
+          version = data.url.includes('4.25') ? 25 : 26
+          self.postMessage({ type: 'ready' })
+        } else {
+          job = data
+          channel.postMessage([version, job.count])
+        }
+      }
+      channel.onmessage = ({data}) => {
+        if (data !== version) return
+        self.postMessage(new Uint8Array(job.width * job.height * 3 * job.count).fill(version))
+      }
+    `,
+  }))
+  await page.evaluate(() => {
+    window.models = new BroadcastChannel('compare')
+    window.started = []
+    window.models.onmessage = e => window.started.push(e.data)
+  })
+  const resume = version => page.evaluate(v => window.models.postMessage(v), version)
+  const started = () => page.evaluate(() => window.started)
+  await page.locator('input[type=file]').setInputFiles(slidingGif())
+  await page.getByLabel('插帧数量').fill('3')
+  for (const version of [25, 26]) {
+    await engine(page, 'RIFE 4.' + version).check()
+    await expect.poll(started).toContainEqual([version, 3])
+  }
+  // A local encode replaces the pending WASM plan while both models are busy.
+  await engine(page, 'ABC 曲线').check()
+  await expect(variant(page, 'ABC 曲线')).toBeVisible()
+  await resume(26)
+  await expect(variant(page, 'RIFE 4.26')).toBeVisible()
+  await expect(variant(page, 'RIFE 4.25')).toHaveCount(0)
+  await resume(25)
+  await expect(page.locator('a.variant')).toHaveCount(4)
+  for (const version of [25, 26]) {
+    const link = variant(page, 'RIFE 4.' + version)
+    await expect(link).toHaveAttribute('download', 'slide-0-3-plus3-rife-4.' + version + '.gif')
+    const red = await link.evaluate(async el => {
+      const data = await (await fetch(el.href)).arrayBuffer()
+      const decoder = new ImageDecoder({ type: 'image/gif', data })
+      const { image } = await decoder.decode({ frameIndex: 4 })
+      const ctx = new OffscreenCanvas(64, 64).getContext('2d')
+      ctx.drawImage(image, 0, 0)
+      image.close()
+      decoder.close()
+      return ctx.getImageData(0, 0, 1, 1).data[0]
+    })
+    expect(red).toBe(version)
+  }
+  const links = page.locator('a.variant')
+  const row = () => links.evaluateAll(all => all.map(a => a.getBoundingClientRect().top))
+  expect(new Set(await row()).size).toBe(1)
+  await page.setViewportSize({ width: 320, height: 760 })
+  expect(new Set(await row()).size).toBe(2)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.getByLabel('插帧数量').fill('1')
+  await expect.poll(started).toHaveLength(4)
+  await engine(page, 'RIFE 4.25').uncheck()
+  await resume(26)
+  await expect(page.locator('a.variant[download*="-plus1-"]')).toHaveCount(3)
+  await expect(variant(page, 'RIFE 4.25')).toHaveCount(0)
+})
 
 test('a pending RIFE load uses the latest count and reuses a matching render', async ({ page }) => {
   const { jobs, resume } = await controlRife(page)
@@ -587,7 +1025,8 @@ test('a pending RIFE load uses the latest count and reuses a matching render', a
   const download = page.locator('a.download')
   await slider.fill('8')
   await expect(download).toHaveAttribute('download', 'slide-0-3-plus8.gif')
-  await page.getByRole('button', { name: 'RIFE 4.25' }).click()
+  await engine(page, 'RIFE 4.25').check()
+  await engine(page, '标准').uncheck()
   await expect.poll(jobs).toEqual([['load', undefined]])
   await slider.fill('1')
   await resume()
@@ -646,7 +1085,8 @@ for (const back of [false, true]) {
     const download = page.locator('a.download')
     await slider.fill('1')
     await expect(download).toHaveAttribute('download', 'slide-0-3-plus1.gif')
-    await page.getByRole('button', { name: 'RIFE 4.25' }).click()
+    await engine(page, 'RIFE 4.25').check()
+    await engine(page, '标准').uncheck()
     await expect.poll(jobs).toEqual([['load', undefined]])
     await slider.fill('8')
     await resume()
@@ -677,12 +1117,12 @@ async function openRife(page, runtime) {
   await page.locator('input[type=file]').setInputFiles(slidingGif())
   await page.getByLabel('插帧数量').fill('3')
   await expect(page.locator('a.download')).toHaveAttribute('download', 'slide-0-3-plus3.gif')
-  const rife = page.getByRole('button', { name: 'RIFE 4.25' })
+  const rife = engine(page, 'RIFE 4.25')
   await rife.click()
   return rife
 }
 
-test('switching clips, selecting standard or switching off cancels stalled ORT', async ({ page }) => {
+test('a stalled model leaves local engines usable and is cancelled independently', async ({ page }) => {
   let requests = 0
   let release
   const stalled = new Promise(resolve => { release = resolve })
@@ -698,10 +1138,20 @@ test('switching clips, selecting standard or switching off cancels stalled ORT',
     await expect(page.locator('.summary')).toContainText('静图')
     await page.getByLabel('上一页').click()
     await expect.poll(() => requests).toBe(2)
-    await page.getByRole('button', { name: '标准', exact: true }).click()
+    await rife.uncheck()
     await expect(page.locator('a.download')).toHaveAttribute('download', 'slide-0-3-plus3.gif')
     await rife.click()
     await expect.poll(() => requests).toBe(3)
+    await engine(page, 'ABC 曲线').check()
+    await expect(variant(page, '标准')).toBeVisible()
+    await expect(variant(page, 'ABC 曲线')).toBeVisible()
+    await expect(variant(page, 'RIFE 4.25')).toHaveCount(0)
+    await engine(page, '标准').uncheck()
+    await rife.uncheck()
+    await expect(page.locator('a.download')).toHaveAttribute('download', 'slide-0-3-plus3.gif')
+    await expect(engine(page, 'ABC 曲线')).toBeChecked()
+    await rife.click()
+    await expect.poll(() => requests).toBe(4)
     await page.getByLabel('插帧数量').fill('0')
     await expect(page.locator('a.download')).toHaveAttribute('download', 'slide-0-3.gif')
   } finally {
@@ -722,12 +1172,13 @@ test('a failed model falls back at the latest count until explicitly retried', a
   await page.locator('input[type=file]').setInputFiles(slidingGif())
   const slider = page.getByLabel('插帧数量')
   const download = page.locator('a.download')
-  const rife = page.getByRole('button', { name: 'RIFE 4.25' })
+  const rife = engine(page, 'RIFE 4.25')
   await slider.fill('2')
   await expect(download).toHaveAttribute('download', 'slide-0-3-plus2.gif')
   try {
     await rife.click()
     await expect.poll(() => requests).toBe(1)
+    await engine(page, '标准').uncheck()
     await slider.fill('5')
     await slider.fill('6')
   } finally {
@@ -735,7 +1186,7 @@ test('a failed model falls back at the latest count until explicitly retried', a
   }
   await expect(download).toHaveAttribute('download', 'slide-0-3-plus6.gif')
   await expect(page.locator('.summary')).toContainText('10 帧')
-  await expect(page.locator('.engines button[aria-pressed=true]')).toHaveText('标准')
+  await expect(engine(page, '标准')).toBeChecked()
   await expect(page.locator('.seam')).toContainText('已使用标准插帧')
   await slider.fill('4')
   await expect(download).toHaveAttribute('download', 'slide-0-3-plus4.gif')
@@ -743,8 +1194,9 @@ test('a failed model falls back at the latest count until explicitly retried', a
   await rife.click()
   await expect.poll(() => requests).toBe(2)
   await expect(page.locator('.seam')).toContainText('已使用标准插帧')
-  await page.getByRole('button', { name: '标准', exact: true }).click()
+  await page.locator('.pair').first().click()
   await expect(download).toHaveAttribute('download', 'slide-0-3-plus4.gif')
+  await page.getByRole('button', { name: '重置' }).click()
   await expect(page.locator('.seam')).not.toContainText('已使用标准插帧')
 })
 
@@ -792,8 +1244,12 @@ test('seam controls preview and download the latest interpolation only', async (
   await expect(download).toHaveAttribute('download', 'slide-0-3-plus3.gif')
   await expect(summary).toContainText('7 帧 · 0.42 s')
   await expect(page.locator('.seam')).toContainText('3 帧')
-  const preview = page.getByAltText('循环 GIF 预览')
-  await expect(preview).toHaveAttribute('src', await download.getAttribute('href'))
+  const preview = page.getByRole('img', { name: '循环 GIF 预览' })
+  await expect(preview).toBeVisible()
+  await page.getByLabel('播放进度').fill('5')
+  await expect.poll(() => preview.evaluate(el =>
+    el.getContext('2d').getImageData(0, 15, 64, 1).data.findIndex((v, i) => !(i % 4) && v === 255) / 4,
+  )).toBe(16)
   const event = page.waitForEvent('download')
   await download.click()
   const bytes = await readFile(await (await event).path())
@@ -827,6 +1283,7 @@ test('seam controls preview and download the latest interpolation only', async (
   await expect(download).toHaveAttribute('download', 'slide-0-3.gif')
   await input.setInputFiles(gif([1, 1, 2]))
   await expect(download).toHaveAttribute('download', '测试-0-0.gif')
+  await expect(page.getByLabel('播放进度')).toHaveCount(0)
   await slider.fill('3')
   await expect(page.locator('.seam')).toContainText('首尾画面相同，无需插帧')
   await expect(download).toHaveAttribute('download', '测试-0-0.gif')

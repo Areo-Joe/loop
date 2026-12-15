@@ -1,6 +1,5 @@
 import * as ort from 'onnxruntime-web/webgpu'
 import wasm from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url'
-import type { Request } from './api'
 import { interpolate } from './rife'
 
 ort.env.wasm.numThreads = 1
@@ -9,7 +8,7 @@ ort.env.wasm.wasmPaths = { wasm: new URL(wasm, self.location.href).href }
 export type InferenceRequest =
   | { type: 'load'; url: string }
   | { type: 'infer'; pair: Uint8Array; width: number; height: number; count: number }
-  | Extract<Request, { type: 'model-count' }>
+  | { type: 'model-count'; count: number }
 
 // The parent assigns one model to this worker and sends one frame pair at a time.
 const { gpu } = navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }

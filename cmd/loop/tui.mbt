@@ -281,6 +281,7 @@ async fn open_tui() -> @tty.Tty {
 async fn browse(
   report : @lib.LoopAnalysis,
   interpolation : @lib.Interpolation,
+  abc~ : Bool,
 ) -> @lib.LoopClip? {
   // TTY descriptors do not guarantee that a controlling terminal is available.
   let tty = open_tui() catch {
@@ -289,7 +290,7 @@ async fn browse(
       eprintln("无法启动全屏界面，已切换到文本模式。")
       ignore(
         read_number(report, Some("复制 GIF 到剪贴板"), on_copy=i => {
-          println(copy_selected(text_clip(report, i, interpolation)))
+          println(copy_selected(text_clip(report, i, interpolation, abc~)))
         }),
       )
       return None
@@ -332,7 +333,14 @@ async fn browse(
           terminal = Some(probe_terminal(keys))
         }
         match
-          preview_loop(report, selected, keys, terminal.unwrap(), interpolation) {
+          preview_loop(
+            report,
+            selected,
+            keys,
+            terminal.unwrap(),
+            interpolation,
+            abc~,
+          ) {
           (Save, Some(clip)) => return Some(clip)
           (Quit, _) => return None
           _ => ()

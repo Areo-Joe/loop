@@ -11,8 +11,9 @@ async fn select_loop(
   path : String,
   report : @lib.LoopAnalysis,
   interpolation : @lib.Interpolation,
+  abc~ : Bool,
 ) -> Unit {
-  guard choose_loop(report, interpolation) is Some(clip) else { return }
+  guard choose_loop(report, interpolation, abc~) is Some(clip) else { return }
   let saved = save_loop(path, clip)
   let added = if clip.added == 0 {
     ""
@@ -29,16 +30,17 @@ async fn select_loop(
 async fn choose_loop(
   report : @lib.LoopAnalysis,
   interpolation : @lib.Interpolation,
+  abc~ : Bool,
 ) -> @lib.LoopClip? {
   if isatty(0) == 0 {
     guard read_number(report, None) is Some(index) else { return None }
-    return Some(text_clip(report, index, interpolation))
+    return Some(text_clip(report, index, interpolation, abc~))
   }
   if isatty(1) == 0 {
     show_rows(report.matches, 0, report.matches.length())
     return None
   }
-  browse(report, interpolation)
+  browse(report, interpolation, abc~)
 }
 
 ///|
@@ -46,9 +48,10 @@ async fn choose_loop(
 async fn choose_loop(
   report : @lib.LoopAnalysis,
   interpolation : @lib.Interpolation,
+  abc~ : Bool,
 ) -> @lib.LoopClip? {
   guard read_number(report, Some("导出")) is Some(index) else { return None }
-  Some(report.clip(index, interpolate=interpolation))
+  Some(report.plan_clip(index, interpolate=interpolation).render(abc~))
 }
 
 ///|

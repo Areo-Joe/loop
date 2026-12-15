@@ -90,7 +90,7 @@ pub struct ClipPlan {
   priv original : LoopClip
   priv span : Int32
   priv hold : Int32
-  priv fallback : (Int32) -> Array[Canvas]
+  priv fallback : (Int32, Int32) -> Array[Canvas]
 }
 
 ///|
@@ -101,7 +101,7 @@ priv struct SeamMotion {
   last : Int32
   estimate : Int32?
   cadence : Int32
-  render : (Int32) -> Array[Canvas]
+  render : (Int32, Int32) -> Array[Canvas]
 }
 
 ///|
@@ -156,10 +156,17 @@ fn LoopAnalysis::seam_motion(
     last,
     estimate,
     cadence: tail_delay.max(head_delay),
-    render: if !paths.is_empty() && shaded {
-      count => warp_seam(a, b, paths, count, flow, back)
-    } else {
-      count => interpolate_seam(a, b, paths, count)
+    render: (count, curve_span) => {
+      let bends = if last - first >= 3 {
+        seam_bends(paths, neighbors, tail_delay, head_delay, curve_span)
+      } else {
+        []
+      }
+      if !paths.is_empty() && shaded {
+        warp_seam(a, b, paths, count, flow, back, bends~)
+      } else {
+        interpolate_seam(a, b, paths, count, bends)
+      }
     },
   }
   self.seam = Some(motion)
@@ -193,7 +200,7 @@ pub fn LoopAnalysis::plan_clip(
     added: 0,
     span: 0,
     hold: 0,
-    fallback: _ => [],
+    fallback: (_, _) => [],
   }
   if interpolate is Off ||
     frames.length() < 2 ||
@@ -290,7 +297,16 @@ pub fn ClipPlan::rgb_pair(self : ClipPlan) -> Bytes? {
 
 ///|
 /// Accept exactly one packed RGB image per planned time, in playback order.
-pub fn ClipPlan::render(self : ClipPlan, rgb? : Bytes) -> LoopClip raise {
+/// With abc=true the built-in renderer fits quadratic paths using four
+/// retained frames. The original cut, hold and GIF delays stay unchanged.
+pub fn ClipPlan::render(
+  self : ClipPlan,
+  rgb? : Bytes,
+  abc~ : Bool = false,
+) -> LoopClip raise {
+  if abc && rgb is Some(_) {
+    raise Failure("ABC 曲线插帧不能同时使用外部补帧")
+  }
   let count = self.added
   let width = self.width
   let height = self.height
@@ -300,7 +316,7 @@ pub fn ClipPlan::render(self : ClipPlan, rgb? : Bytes) -> LoopClip raise {
   guard count > 0 else { return self.original }
   let frames = self.original.frames.to_owned()
   let extra = match rgb {
-    None => (self.fallback)(count)
+    None => (self.fallback)(count, if abc { self.span } else { 0 })
     Some(bytes) =>
       Array::makei(count, k => {
         FixedArray::makei(height, y => {

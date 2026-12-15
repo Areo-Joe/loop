@@ -99,6 +99,17 @@ pub fn field(index : Int32, column : Int32) -> Double {
 ///|
 #export_name("encode")
 pub fn encode(index : Int32, extra : Int32) -> Int32 {
+  encode_clip(index, extra, abc=false)
+}
+
+///|
+#export_name("encode_abc")
+pub fn encode_abc(index : Int32, extra : Int32) -> Int32 {
+  encode_clip(index, extra, abc=true)
+}
+
+///|
+fn encode_clip(index : Int32, extra : Int32, abc~ : Bool) -> Int32 {
   session.plan = None
   session.output = b""
   let mode : @loop.Interpolation = match extra {
@@ -106,7 +117,10 @@ pub fn encode(index : Int32, extra : Int32) -> Int32 {
     0 => Off
     n => Fixed(n)
   }
-  let clip = session.report.unwrap().clip(index, interpolate=mode) catch {
+  let clip = session.report
+    .unwrap()
+    .plan_clip(index, interpolate=mode)
+    .render(abc~) catch {
       _ => return -1
     }
   store(clip)

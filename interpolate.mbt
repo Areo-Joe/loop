@@ -226,6 +226,7 @@ fn interpolate_seam(
   b : Canvas,
   paths : Array[Track],
   count : Int32,
+  bends : FixedArray[(Double, Double)],
 ) -> Array[Canvas] {
   let h = a.length()
   let w = a[0].length()
@@ -239,9 +240,17 @@ fn interpolate_seam(
       FixedArray::make(w, transparent)
     })
     scores.fill(0)
-    for path in paths {
-      let tx = shift(path.dx, step, steps)
-      let ty = shift(path.dy, step, steps)
+    let t = step.to_double() / steps.to_double()
+    for k, path in paths {
+      let (tx, ty) = if bends.is_empty() || bends[k] == (0.0, 0.0) {
+        (shift(path.dx, step, steps), shift(path.dy, step, steps))
+      } else {
+        let (cx, cy) = bends[k]
+        (
+          (path.dx.to_double() * t + t * (1.0 - t) * cx).round().to_int(),
+          (path.dy.to_double() * t + t * (1.0 - t) * cy).round().to_int(),
+        )
+      }
       for y in path.y0..<path.y1 {
         let v = y + path.dy
         for x in path.x0..<path.x1 {
@@ -255,6 +264,10 @@ fn interpolate_seam(
             let end = v * w + u
             from[start] = from[start].max(rank)
             to[end] = to[end].max(rank)
+          }
+          // An arc can leave the canvas even when both endpoints are inside.
+          if x + tx < 0 || x + tx >= w || y + ty < 0 || y + ty >= h {
+            continue
           }
           let dest = (y + ty) * w + x + tx
           if rank > scores[dest] {

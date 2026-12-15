@@ -242,8 +242,13 @@ async fn preview_loop(
   keys : Keyboard,
   terminal : Terminal,
   initial : @lib.Interpolation,
+  abc~ : Bool,
 ) -> (Key, @lib.LoopClip?) {
-  let program = @env.get_env_var("LOOP_RIFE").unwrap_or("")
+  let program = if abc {
+    ""
+  } else {
+    @env.get_env_var("LOOP_RIFE").unwrap_or("")
+  }
   let pending : @queue.Queue[Key] = @queue.Queue([])
   let mut option = initial
   let mut enabled : @lib.Interpolation = if initial is Off {
@@ -257,7 +262,7 @@ async fn preview_loop(
     }
     let mut notice = ""
     async fn load() -> (@lib.LoopClip, String) {
-      native_clip(report, index, option, program~)
+      native_clip(report, index, option, program~, abc~)
     }
     let prepared = try {
       if program.is_empty() || option is Off {

@@ -86,7 +86,7 @@ async test "early copy and save shortcuts survive asynchronous preview loading" 
 }
 
 ///|
-async test "missing helper falls back without losing planned frames" {
+async test "missing helper falls back unless ABC or disabled interpolation bypasses it" {
   let header = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff"
   let black = b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00"
   let white = b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00"
@@ -105,6 +105,24 @@ async test "missing helper falls back without losing planned frames" {
   )
   let (_, off) = native_clip(report, 0, Off, program="/missing/loop-ai")
   assert_eq(off, "")
+  let (abc, engine) = native_clip(
+    report,
+    0,
+    Fixed(2),
+    program="/missing/loop-ai",
+    abc=true,
+  )
+  assert_eq(engine, "ABC 曲线")
+  assert_eq(abc.added, 2)
+  let (original, disabled) = native_clip(
+    report,
+    0,
+    Off,
+    program="/missing/loop-ai",
+    abc=true,
+  )
+  assert_eq(disabled, "")
+  assert_eq(original.added, 0)
 }
 
 ///|

@@ -1,3 +1,7 @@
+import type { RifeVersion } from './rife'
+
+export type Engine = 'standard' | 'abc' | RifeVersion
+
 export type Settings = {
   threshold: number
   minFrames: number
@@ -6,9 +10,9 @@ export type Settings = {
 
 export type Request =
   | { type: 'analyze'; file: File; settings: Settings }
-  | { type: 'cancel-model' }
-  | { type: 'model-count'; count: number }
-  | { type: 'encode'; index: number; interpolation: number; model?: string }
+  | { type: 'cancel-model'; engine: RifeVersion }
+  | { type: 'model-count'; engine: RifeVersion; count: number }
+  | { type: 'encode'; index: number; interpolation: number; engine: Engine; base: string }
 
 export type Timeline = {
   width: number
@@ -29,11 +33,12 @@ export type Timeline = {
 }
 
 export type Reply =
-  | { type: 'cancelled' }
-  | { type: 'model-error'; message: string }
+  | { type: 'cancelled'; engine: Engine }
+  | { type: 'model-error'; engine: Engine; message: string }
   | { type: 'matches'; frames: number; pairs: Float64Array; timeline: Timeline }
   | {
       type: 'gif'
+      engine: Engine
       gif: Blob
       interpolation: number // Requested count. Identical endpoints can still yield zero added frames.
       added: number
@@ -41,6 +46,6 @@ export type Reply =
       timeline: Timeline
       fallback?: string
     }
-  | { type: 'error'; message: string; interpolation: number | null }
+  | { type: 'error'; message: string; engine?: Engine; interpolation: number | null }
 
 export const defaults: Settings = { threshold: 90, minFrames: 1, sort: 'gap' }

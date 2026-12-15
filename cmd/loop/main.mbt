@@ -2,8 +2,8 @@
 #cfg(any(target="native", target="wasm"))
 async fn main {
   let result = analyze_input() catch { err => exit_with_error(err) }
-  if result is Some((path, report, interpolation)) {
-    select_loop(path, report, interpolation) catch {
+  if result is Some((path, report, interpolation, abc)) {
+    select_loop(path, report, interpolation, abc~) catch {
       err => exit_with_error(err)
     }
   }
@@ -13,7 +13,7 @@ async fn main {
 #cfg(any(target="js", target="wasm-gc"))
 fn main {
   let result = analyze_input() catch { err => exit_with_error(err) }
-  if result is Some((_, report, _)) {
+  if result is Some((_, report, _, _)) {
     show_rows(report.matches, 0, report.matches.length())
   }
 }
@@ -55,12 +55,16 @@ fn parse_interpolation(value : String) -> @lib.Interpolation raise {
 }
 
 ///|
-fn analyze_input() -> (String, @lib.LoopAnalysis, @lib.Interpolation)? raise {
+fn analyze_input() -> (String, @lib.LoopAnalysis, @lib.Interpolation, Bool)? raise {
   let args = @argparse.Command(
     "loop",
     about=usage,
     flags=[
       @argparse.FlagArg("list", about="只列出全部候选，直接退出"),
+      @argparse.FlagArg(
+        "abc",
+        about="插帧时使用 ABC 曲线轨迹，优先于 LOOP_RIFE。搭配 --interpolate 或预览时按 1–8",
+      ),
     ],
     positionals=[
       @argparse.PositionArg(
@@ -131,7 +135,7 @@ fn analyze_input() -> (String, @lib.LoopAnalysis, @lib.Interpolation)? raise {
     show_rows(report.matches, 0, report.matches.length())
     return None
   }
-  Some((path, report, interpolation))
+  Some((path, report, interpolation, args.flags.get_or_default("abc", false)))
 }
 
 ///|

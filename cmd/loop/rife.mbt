@@ -42,8 +42,12 @@ async fn native_clip(
   index : Int32,
   interpolation : @lib.Interpolation,
   program~ : String = @env.get_env_var("LOOP_RIFE").unwrap_or(""),
+  abc~ : Bool = false,
 ) -> (@lib.LoopClip, String) {
   let plan = report.plan_clip(index, interpolate=interpolation)
+  if abc && plan.added > 0 {
+    return (plan.render(abc=true), "ABC 曲线")
+  }
   if program.is_empty() || plan.added == 0 {
     return (plan.render(), "")
   }
@@ -62,8 +66,9 @@ async fn text_clip(
   report : @lib.LoopAnalysis,
   index : Int32,
   interpolation : @lib.Interpolation,
+  abc~ : Bool,
 ) -> @lib.LoopClip {
-  let (clip, engine) = native_clip(report, index, interpolation)
+  let (clip, engine) = native_clip(report, index, interpolation, abc~)
   if !engine.is_empty() {
     eprintln(engine)
   }

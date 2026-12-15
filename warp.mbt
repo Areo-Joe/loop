@@ -65,6 +65,17 @@ fn stationary_nodes(
 }
 
 ///|
+/// Offsets from linear motion in 1/64 px. Subtract the same offset from
+/// both inverse samples, leaving their endpoint correspondence intact.
+priv struct BendGrid {
+  x : FixedArray[Int32]
+  y : FixedArray[Int32]
+}
+
+///|
+let straight : BendGrid = { x: [], y: [], }
+
+///|
 /// Fit a continuous displacement field at the requested time. Each match
 /// contributes at its intermediate position instead of copying a rectangle
 /// of image pixels there. Neighboring nodes share evidence across gaps.
@@ -75,29 +86,55 @@ fn warp_grid(
   stationary : FixedArray[Bool],
   step : Int32,
   steps : Int32,
-) -> (FixedArray[Int32], FixedArray[Int32], FixedArray[Bool]) {
+  bends : FixedArray[(Double, Double)],
+) -> (FixedArray[Int32], FixedArray[Int32], FixedArray[Bool], BendGrid) {
   let size = cols * rows
+  let curved = !bends.is_empty()
+  let t = step.to_double() / steps.to_double()
+  let factor = t * (1.0 - t)
   // With one well-supported displacement and no fixed edges, the smoothness
   // problem has a constant solution. Starting from zero and stopping after
   // twelve iterations can shorten a lone track enough to lose the subject.
-  if paths.length() > 1 && !stationary.contains(true) {
-    let dx = paths[0].dx
-    let dy = paths[0].dy
-    if paths.all(p => p.confidence >= 80 && p.dx == dx && p.dy == dy) {
-      return (
-        FixedArray::make(size, dx * 64),
-        FixedArray::make(size, dy * 64),
-        stationary,
-      )
+  let uniform = paths.length() > 1 &&
+    !stationary.contains(true) &&
+    paths.all(p => {
+      p.confidence >= 80 && p.dx == paths[0].dx && p.dy == paths[0].dy
+    })
+  fn constant(bend : BendGrid) {
+    (
+      FixedArray::make(size, paths[0].dx * 64),
+      FixedArray::make(size, paths[0].dy * 64),
+      stationary,
+      bend,
+    )
+  }
+  if uniform {
+    if !curved {
+      return constant(straight)
+    }
+    if bends.all(v => v == bends[0]) {
+      return constant({
+        x: FixedArray::make(size, (bends[0].0 * factor * 64.0).round().to_int()),
+        y: FixedArray::make(size, (bends[0].1 * factor * 64.0).round().to_int()),
+      })
     }
   }
   let weight = FixedArray::make(size, 0.0)
   let dx = FixedArray::make(size, 0.0)
   let dy = FixedArray::make(size, 0.0)
-  let t = step.to_double() / steps.to_double()
-  for p in paths {
-    let x = ((p.x0 + p.x1).to_double() * 0.5 + p.dx.to_double() * t) / 8.0
-    let y = ((p.y0 + p.y1).to_double() * 0.5 + p.dy.to_double() * t) / 8.0
+  let bx = FixedArray::make(if curved { size } else { 0 }, 0.0)
+  let by = FixedArray::make(bx.length(), 0.0)
+  for n, p in paths {
+    let ox = if curved { bends[n].0 * factor } else { 0.0 }
+    let oy = if curved { bends[n].1 * factor } else { 0.0 }
+    let x = ((p.x0 + p.x1).to_double() * 0.5 + p.dx.to_double() * t + ox) / 8.0
+    let y = ((p.y0 + p.y1).to_double() * 0.5 + p.dy.to_double() * t + oy) / 8.0
+    if x < 0.0 ||
+      y < 0.0 ||
+      x >= (cols - 1).to_double() ||
+      y >= (rows - 1).to_double() {
+      continue
+    }
     let col = x.to_int()
     let row = y.to_int()
     let fx = x - col.to_double()
@@ -112,6 +149,10 @@ fn warp_grid(
         weight[k] += w
         dx[k] += w * p.dx.to_double()
         dy[k] += w * p.dy.to_double()
+        if curved {
+          bx[k] += w * ox
+          by[k] += w * oy
+        }
       }
     }
   }
@@ -140,7 +181,17 @@ fn warp_grid(
     }
     FixedArray::makei(size, k => (v[k] * 64.0).round().to_int())
   }
-  (solve(dx), solve(dy), pinned)
+  let bend : BendGrid = if curved {
+    { x: solve(bx), y: solve(by), }
+  } else {
+    straight
+  }
+  // Neighbors can disagree about acceleration while the endpoints still
+  // agree on a single translation. Only the bend needs smoothing then.
+  if uniform {
+    return constant(bend)
+  }
+  (solve(dx), solve(dy), pinned, bend)
 }
 
 ///|
@@ -155,6 +206,45 @@ fn warp_offset(
   let top = grid[i] * (8 - x) + grid[i + 1] * x
   let bottom = grid[i + cols] * (8 - x) + grid[i + cols + 1] * x
   (top * (8 - y) + bottom * y + 32) >> 6
+}
+
+///|
+/// Returned for every pixel, so keep these coordinates unboxed.
+#valtype
+priv struct WarpCoordinates {
+  u : Int32
+  v : Int32
+  dx : Int32
+  dy : Int32
+}
+
+///|
+/// Refinement, visibility checks and the final render must sample the
+/// same two points. The bend is a common translation in output space.
+fn warp_coordinates(
+  gx : FixedArray[Int32],
+  gy : FixedArray[Int32],
+  bend : BendGrid,
+  cols : Int32,
+  x : Int32,
+  y : Int32,
+  step : Int32,
+  steps : Int32,
+) -> WarpCoordinates {
+  let i = y / 8 * cols + x / 8
+  let dx = warp_offset(gx, i, cols, x % 8, y % 8)
+  let dy = warp_offset(gy, i, cols, x % 8, y % 8)
+  let u = x * 64 - dx * step / steps
+  let v = y * 64 - dy * step / steps
+  if bend.x.is_empty() {
+    return { u, v, dx, dy, }
+  }
+  {
+    u: u - warp_offset(bend.x, i, cols, x % 8, y % 8),
+    v: v - warp_offset(bend.y, i, cols, x % 8, y % 8),
+    dx,
+    dy,
+  }
 }
 
 ///|
@@ -257,6 +347,7 @@ fn warp_rejection(
   cols : Int32,
   step : Int32,
   steps : Int32,
+  bend~ : BendGrid = straight,
 ) -> FixedArray[Int32] {
   let w = a[0].length()
   let h = a.length()
@@ -277,11 +368,9 @@ fn warp_rejection(
       let top = (cy - 5).max(0) + phase / 2
       for y = top; y < (cy + 6).min(h); y = y + 2 {
         for x = left; x < (cx + 6).min(w); x = x + 2 {
-          let i = y / 8 * cols + x / 8
-          let dx = warp_offset(gx, i, cols, x % 8, y % 8)
-          let dy = warp_offset(gy, i, cols, x % 8, y % 8)
-          let u = x * 64 - dx * step / steps
-          let v = y * 64 - dy * step / steps
+          let { u, v, dx, dy, } = warp_coordinates(
+            gx, gy, bend, cols, x, y, step, steps,
+          )
           let p = sample_bilinear(a, u, v)
           let q = sample_bilinear(b, u + dx, v + dy)
           let mut baseline = pixel_distance(a[y][x], b[y][x])
@@ -329,6 +418,7 @@ fn warp_seam(
   count : Int32,
   forward : Flow,
   back : Flow,
+  bends~ : FixedArray[(Double, Double)] = [],
 ) -> Array[Canvas] {
   let w = a[0].length()
   let h = a.length()
@@ -339,18 +429,23 @@ fn warp_seam(
   let visibility = foreground_bias(forward, back, cols, rows)
   Array::makei(count, index => {
     let step = index + 1
-    let (gx, gy, pinned) = warp_grid(paths, cols, rows, stationary, step, steps)
-    refine_warp(a, b, gx, gy, cols, pinned, step, steps)
+    let (gx, gy, pinned, bend) = warp_grid(
+      paths, cols, rows, stationary, step, steps, bends,
+    )
+    if !bends.is_empty() {
+      limit_strain(bend.x, cols, rows, pinned, falloff=2 * 64)
+      limit_strain(bend.y, cols, rows, pinned, falloff=2 * 64)
+    }
+    refine_warp(a, b, gx, gy, cols, pinned, step, steps, bend)
     limit_strain(gx, cols, rows, pinned)
     limit_strain(gy, cols, rows, pinned)
-    let rejection = warp_rejection(a, b, gx, gy, cols, step, steps)
+    let rejection = warp_rejection(a, b, gx, gy, cols, step, steps, bend~)
     FixedArray::makei(h, y => {
       FixedArray::makei(w, x => {
         let i = y / 8 * cols + x / 8
-        let dx = warp_offset(gx, i, cols, x % 8, y % 8)
-        let dy = warp_offset(gy, i, cols, x % 8, y % 8)
-        let u = x * 64 - dx * step / steps
-        let v = y * 64 - dy * step / steps
+        let { u, v, dx, dy, } = warp_coordinates(
+          gx, gy, bend, cols, x, y, step, steps,
+        )
         let p = sample_bilinear(a, u, v)
         let q = sample_bilinear(b, u + dx, v + dy)
         let bias = warp_offset(visibility, i, cols, x % 8, y % 8)
@@ -388,6 +483,7 @@ fn refine_warp(
   pinned : FixedArray[Bool],
   step : Int32,
   steps : Int32,
+  bend : BendGrid,
 ) -> Unit {
   let w = a[0].length()
   let h = a.length()
@@ -407,11 +503,9 @@ fn refine_warp(
       let mut ey = 0.0
       for y = (cy - 6).max(0); y < (cy + 7).min(h); y = y + 2 {
         for x = (cx - 6).max(0); x < (cx + 7).min(w); x = x + 2 {
-          let i = y / 8 * cols + x / 8
-          let dx = warp_offset(gx, i, cols, x % 8, y % 8)
-          let dy = warp_offset(gy, i, cols, x % 8, y % 8)
-          let u = x * 64 - dx * step / steps
-          let v = y * 64 - dy * step / steps
+          let { u, v, dx, dy, } = warp_coordinates(
+            gx, gy, bend, cols, x, y, step, steps,
+          )
           let ax = (u + 32) >> 6
           let ay = (v + 32) >> 6
           let bx = (u + dx + 32) >> 6
@@ -471,12 +565,12 @@ fn limit_strain(
   cols : Int32,
   rows : Int32,
   pinned : FixedArray[Bool],
+  falloff~ : Int32 = 4 * 64,
 ) -> Unit {
   let high = field.copy()
   let low = field.copy()
-  // Propagate each sign separately with four pixels of falloff per
-  // eight-pixel cell, preserving the motion of foreground features.
-  let falloff = 4 * 64
+  // Propagate each sign separately with bounded falloff per eight-pixel
+  // cell, preserving the motion of foreground features.
   let bound = FixedArray::makei(field.length(), i => {
     if pinned[i] {
       0
