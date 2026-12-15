@@ -14,6 +14,8 @@ const paths = {
   play: 'M6 4v16l14-8z',
   speed: 'M3.3 18a10 10 0 1 1 17.4 0H3.3ZM12 13l5-5M6 12h1m5-6v1',
   down: 'm6 9 6 6 6-6',
+  sort: 'M4 6h10M4 12h7M4 18h4M18 5v14m-4-4 4 4 4-4',
+  info: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 11v5m0-9h.01',
   refresh: 'M20 11a8 8 0 0 0-13-5l-3 3m0-5v5h5m-5 4a8 8 0 0 0 13 5l3-3m0 5v-5h-5',
 }
 export function Icon(p: { name: keyof typeof paths; size?: number }) {

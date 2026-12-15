@@ -2,6 +2,7 @@ import { createSignal, For, onCleanup, Show } from 'solid-js'
 import { Icon } from './icons'
 import { defaults, type Reply, type Request, type Settings } from './api'
 import { Preview, type Movie } from './preview'
+import { SortMenu } from './sort-menu'
 
 type Analysis = Extract<Reply, { type: 'matches' }>
 type Props = { file: File; close: () => void; change: () => void; reject: (message: string) => void }
@@ -26,6 +27,17 @@ export function Editor(props: Props) {
   const [interpolation, setInterpolation] = createSignal(0)
   const [problem, setProblem] = createSignal('')
   const count = () => (report()?.pairs.length ?? 0) / 4
+  // A three-frame clip is the shortest one with motion on both sides of
+  // the cut. Keep every short match and let the user relax the filter.
+  function canBroaden() {
+    const data = report()
+    const { threshold, minFrames } = settings()
+    if (!data || threshold === 0 || data.frames <= Math.max(3, minFrames)) return false
+    for (let i = 0; i < data.pairs.length; i += 4) {
+      if (data.pairs[i + 1] - data.pairs[i] >= 3) return false
+    }
+    return true
+  }
   const page = () => Math.floor(index() / pageSize)
   const row = (i: number) => {
     const a = report()!.pairs
@@ -327,25 +339,24 @@ export function Editor(props: Props) {
             <h2>
               候选片段 <span>{count()}</span>
             </h2>
-            <label class="sort">
-              <select
-                aria-label="排序方式"
-                value={settings().sort}
-                onChange={(e) => update({ sort: e.currentTarget.value as Settings['sort'] })}
-              >
-                <option value="gap">间隔从大到小</option>
-                <option value="similarity">相似度从高到低</option>
-                <option value="quality">循环质量优先</option>
-              </select>
-              <Icon name="down" size={14} />
-            </label>
+            <SortMenu value={settings().sort} onChange={(sort) => update({ sort })} />
           </div>
+          <Show when={canBroaden()}>
+            <div class="broaden">
+              {count() ? '当前片段都不足 3 帧。' : '没有符合条件的帧对。'}
+              <button onClick={() => update({ threshold: 0, sort: 'quality' })}>
+                取消相似度限制，按循环质量查找
+              </button>
+            </div>
+          </Show>
           <Show
             when={count() > 0}
             fallback={
-              <div class="empty">
-                {report() ? '没有符合条件的帧对。试试降低相似度或最小间隔。' : '正在查找候选片段…'}
-              </div>
+              <Show when={!canBroaden()}>
+                <div class="empty">
+                  {report() ? '没有符合条件的帧对。试试降低相似度或最小间隔。' : '正在查找候选片段…'}
+                </div>
+              </Show>
             }
           >
             <div class="table">
