@@ -84,25 +84,36 @@ fn motion_strength(a : Canvas, b : Canvas) -> Double {
 }
 
 ///|
-/// Penalize a change of velocity through the actual cut. The matched
-/// pose at end is excluded from the clip. Normalize to the shortest of
-/// the three local frame times so a long hold does not amplify noise.
-fn seam_cost(
-  pair : LoopMatch,
-  samples : Array[FixedArray[Double]],
-  delays : Array[Int32],
-  noise : Double,
-  strength : Array[Double],
+priv struct Continuity {
+  samples : Array[FixedArray[Double]]
+  delays : Array[Int32]
+  noise : Double
+  strength : Array[Double]
+}
+
+///|
+fn Continuity::new(frames : Array[Canvas], delays : Array[Int32]) -> Continuity {
+  let samples = frames.map(motion_thumbnail)
+  let strength = Array::makei(frames.length() - 1, i => {
+    motion_strength(frames[i], frames[i + 1])
+  })
+  // Averaging N source pixels divides independent noise variance by N.
+  let h = frames[0].length()
+  let w = frames[0][0].length()
+  let noise = (6 * w.min(16) * h.min(16)).to_double() /
+    (w.to_double() * h.to_double())
+  { samples, delays, noise, strength, }
+}
+
+///|
+/// Score just the four displayed frames around a cut. Normalize to the
+/// shortest of the three local frame times so a hold cannot amplify noise.
+fn Continuity::transition(
+  self : Continuity,
+  last : Int32,
+  first : Int32,
 ) -> Double {
-  let first = pair.start
-  let last = pair.end - 1
-  let gap = pair.end - first
-  let pose = 100.0 - pair.similarity
-  if gap < 3 {
-    return pose
-  }
-  // Prefer a longer window when the evidence is otherwise comparable.
-  let uncertainty = 10.0 / (gap - 2).to_double()
+  let { samples, delays, noise, strength, } = self
   let dt0 = ticks(delays[last - 1])
   let dt1 = ticks(delays[last])
   let dt2 = ticks(delays[first])
@@ -115,6 +126,8 @@ fn seam_cost(
   let head = samples[first]
   let after = samples[first + 1]
   let mut loss = 0.0
+  let mut sides_dot = 0.0
+  let mut sides_energy = 0.0
   let mut incoming_dot = 0.0
   let mut outgoing_dot = 0.0
   let mut incoming_energy = 0.0
@@ -126,25 +139,60 @@ fn seam_cost(
     let a = incoming - crossing
     let b = crossing - outgoing
     loss += a * a + b * b
+    sides_dot += incoming * outgoing
+    sides_energy += incoming * incoming + outgoing * outgoing
     incoming_dot += incoming * crossing
     outgoing_dot += crossing * outgoing
     incoming_energy += incoming * incoming + crossing * crossing
     outgoing_energy += crossing * crossing + outgoing * outgoing
   }
-  fn reversal(dot : Double, energy : Double, edge : Int32) -> Double {
+  fn reversal(dot : Double, energy : Double) -> Double {
     if dot < 0.0 {
-      -2.0 * dot / (energy + noise) * strength[edge]
+      -2.0 * dot / (energy + noise)
     } else {
       0.0
     }
   }
-  let turn = reversal(incoming_dot, incoming_energy, last - 1).max(
-    reversal(outgoing_dot, outgoing_energy, first),
-  )
-  pose +
-  uncertainty +
-  10.0 * turn +
-  (loss / (2 * head.length()).to_double()).sqrt() * 100.0 / 255.0
+  let into_cut = reversal(incoming_dot, incoming_energy) * strength[last - 1]
+  let out_of_cut = reversal(outgoing_dot, outgoing_energy) * strength[first]
+  let turn = into_cut.max(out_of_cut)
+  // A one-frame flash can mimic a reversal on one edge. If the independent
+  // steps agree, the crossing must oppose BOTH to show a back-and-forth jump.
+  // If they disagree, a turn at either edge is enough.
+  let supported = if sides_dot > 0.0 { into_cut.min(out_of_cut) } else { turn }
+  let confirmation = 2.0 *
+    sides_dot.abs() /
+    (sides_energy + noise) *
+    strength[last - 1].min(strength[first])
+  let acceleration = (loss / (2 * head.length()).to_double()).sqrt() *
+    100.0 /
+    255.0
+  acceleration * (1.0 + turn) + 10.0 * supported * confirmation
+}
+
+///|
+/// Show the trade-off between continuity and duration first. In cost order
+/// each new duration record is the smoothest cut of at least that length.
+/// Leave all other matches in cost order, including stills and short clips.
+fn prefer_longer_alternatives(pairs : Array[LoopMatch]) -> Unit {
+  let mut longest = 0L
+  let mut next = 0
+  let rest = []
+  for pair in pairs {
+    if pair.end - pair.start < 3 {
+      break
+    }
+    if pair.playback_ms > longest {
+      pairs[next] = pair
+      next += 1
+      longest = pair.playback_ms
+    } else {
+      rest.push(pair)
+    }
+  }
+  for i, pair in rest {
+    pairs[next + i] = pair
+  }
 }
 
 ///|
@@ -153,31 +201,26 @@ fn rank_continuity(
   frames : Array[Canvas],
   delays : Array[Int32],
 ) -> Unit {
-  let samples = frames.map(motion_thumbnail)
-  let strength = Array::makei(frames.length() - 1, i => {
-    motion_strength(frames[i], frames[i + 1])
-  })
-  // Averaging N source pixels divides independent noise variance by N.
-  // Scale the one-level RGB noise floor for both steps accordingly.
-  let h = frames[0].length()
-  let w = frames[0][0].length()
-  let noise = (6 * w.min(16) * h.min(16)).to_double() /
-    (w.to_double() * h.to_double())
+  let motion = Continuity::new(frames, delays)
   // Compute the temporal cost only once per pair, outside the comparator.
   let ranked = pairs.map(pair => {
     let gap = pair.end - pair.start
     // Stills and two-frame clips lack independent motion on both sides.
     // Keep both in the results, after the measurable seams.
-    let key = (
-      -gap.min(3),
-      seam_cost(pair, samples, delays, noise, strength),
-      -gap,
-      pair.start,
-    )
+    let pose = 100.0 - pair.similarity
+    let cost = if gap < 3 {
+      pose
+    } else {
+      // The matching pose at end is excluded from the clip.
+      let uncertainty = 10.0 / (gap - 2).to_double()
+      pose + uncertainty + motion.transition(pair.end - 1, pair.start)
+    }
+    let key = (-gap.min(3), cost, -pair.playback_ms, -gap, pair.start)
     (key, pair)
   })
   ranked.sort_by_key(item => item.0)
   for i, entry in ranked {
     pairs[i] = entry.1
   }
+  prefer_longer_alternatives(pairs)
 }

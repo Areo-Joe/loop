@@ -14,3 +14,13 @@ import {
 import {
   "moonbitlang/core/test",
 } for "wbtest"
+
+#cfg(target="native")
+import {
+  "moonbitlang/core/env",
+  "moonbitlang/x/fs",
+} for "wbtest"
+
+options(
+  targets: { "benchmark_wbtest.mbt": [ "native" ] },
+)

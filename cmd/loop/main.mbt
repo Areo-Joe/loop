@@ -73,7 +73,7 @@ fn analyze_input() -> (String, @lib.LoopAnalysis, @lib.Interpolation)? raise {
       @argparse.OptionArg(
         "sort",
         default_values=["gap"],
-        about="排序依据，gap 按帧间隔，similarity 按相似度，quality 优先运动衔接自然的片段",
+        about="排序依据，gap 按帧间隔，similarity 按相似度，quality 优先自然衔接并列出更长的选择",
       ),
       @argparse.OptionArg(
         "threshold",
@@ -116,6 +116,15 @@ fn analyze_input() -> (String, @lib.LoopAnalysis, @lib.Interpolation)? raise {
   )
   if report.matches.is_empty() {
     println("没有符合条件的帧对。")
+  }
+  if threshold > 0.0 &&
+    report.frame_count > min_frames.max(3) &&
+    !report.matches.any(p => p.end - p.start >= 3) {
+    eprintln(
+      "未找到至少 3 帧的片段。可用 --threshold 0 --sort quality 取消相似度限制，按循环质量查找。",
+    )
+  }
+  if report.matches.is_empty() {
     return None
   }
   if args.flags.get_or_default("list", false) {
