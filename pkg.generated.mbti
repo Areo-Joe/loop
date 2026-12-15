@@ -9,6 +9,15 @@ pub fn find_loops(Bytes, threshold? : Double, min_frames? : Int32, sort? : SortO
 // Errors
 
 // Types and methods
+pub struct ClipPlan {
+  added : Int32
+  width : Int32
+  height : Int32
+  // private fields
+}
+pub fn ClipPlan::render(Self, rgb? : Bytes) -> LoopClip raise
+pub fn ClipPlan::rgb_pair(Self) -> Bytes?
+
 pub struct FrameView {
   width : Int32
   height : Int32
@@ -31,6 +40,7 @@ pub struct LoopAnalysis {
 }
 pub fn LoopAnalysis::clip(Self, Int32, interpolate? : Interpolation) -> LoopClip raise
 pub fn LoopAnalysis::export_gif(Self, Int32) -> Bytes raise
+pub fn LoopAnalysis::plan_clip(Self, Int32, interpolate~ : Interpolation) -> ClipPlan raise
 pub fn LoopAnalysis::preview_frames(Self, Int32) -> Array[FrameView] raise
 
 pub struct LoopClip {

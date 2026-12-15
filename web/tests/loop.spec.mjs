@@ -488,6 +488,281 @@ test('manual interpolation preserves a final pause in the preview and export', a
   expect(delay).toBe(4820)
 })
 
+test('RIFE is opt-in and falls back to the same standard GIF if unavailable', async ({ page }) => {
+  await mockAdapter(page, true)
+  const models = []
+  await page.route('**/models/*.onnx', route => {
+    models.push(route.request().url())
+    return route.abort()
+  })
+  await page.locator('input[type=file]').setInputFiles(slidingGif())
+  const slider = page.getByLabel('插帧数量')
+  const download = page.locator('a.download')
+  const bytes = () => download.evaluate(async el => [...new Uint8Array(await (await fetch(el.href)).arrayBuffer())])
+  await slider.fill('3')
+  await expect(download).toHaveAttribute('download', 'slide-0-3-plus3.gif')
+  const standard = await bytes()
+  expect(models).toHaveLength(0)
+  await page.getByRole('button', { name: 'RIFE 4.25' }).click()
+  await expect(page.locator('.seam')).toContainText('已使用标准插帧')
+  expect(models).toHaveLength(1)
+  expect(await bytes()).toEqual(standard)
+  await page.getByRole('button', { name: 'RIFE 4.26' }).click()
+  await page.getByRole('button', { name: '标准', exact: true }).click()
+  await slider.fill('1')
+  await expect(download).toHaveAttribute('download', 'slide-0-3-plus1.gif')
+  await expect(page.locator('.engines button[aria-pressed=true]')).toHaveText('标准')
+  await expect(page.locator('.seam')).not.toContainText('已使用标准插帧')
+  await slider.fill('0')
+  await expect(page.locator('.engines')).toHaveCount(0)
+})
+
+const rifeWorker = /\/rife-web(?:-[\w-]+\.js|\.ts)(?:\?.*)?$/
+
+// The inference worker has its own navigator. Exercise both adapter outcomes
+// on CI without relying on the host GPU or downloading real weights.
+async function mockAdapter(page, available) {
+  await page.route(rifeWorker, async route => {
+    const response = await route.fetch()
+    const setup = `Object.defineProperty(navigator, 'gpu', {
+      value: { requestAdapter: async () => ${available ? '({})' : 'null'} }
+    });\n`
+    await route.fulfill({ response, body: setup + await response.text() })
+  })
+}
+
+test('without an adapter RIFE skips both the model and ORT downloads', async ({ page }) => {
+  await mockAdapter(page, false)
+  const requests = []
+  await page.route(/(\.onnx|ort-wasm-.*\.wasm)$/, route => {
+    requests.push(route.request().url())
+    return route.abort()
+  })
+  await page.locator('input[type=file]').setInputFiles(slidingGif())
+  const slider = page.getByLabel('插帧数量')
+  await slider.fill('2')
+  await page.getByRole('button', { name: 'RIFE 4.25' }).click()
+  await expect(page.locator('.seam')).toContainText('未找到可用的 WebGPU 适配器')
+  await slider.fill('4')
+  await expect(page.locator('a.download')).toHaveAttribute('download', 'slide-0-3-plus4.gif')
+  await expect(page.locator('.seam')).toContainText('已使用标准插帧')
+  await page.getByRole('button', { name: 'RIFE 4.25' }).click()
+  await expect(page.locator('.seam')).toContainText('未找到可用的 WebGPU 适配器')
+  expect(requests).toEqual([])
+})
+
+async function controlRife(page) {
+  // Pause the child at each step, keeping the real editor, GIF worker and WASM encoder.
+  await page.route(rifeWorker, route => route.fulfill({
+    contentType: 'text/javascript',
+    body: `
+      const control = new BroadcastChannel('rife-test')
+      let job
+      self.onmessage = ({ data }) => {
+        if (data.type !== 'model-count') job = data
+        control.postMessage([data.type, data.count])
+      }
+      control.onmessage = ({ data }) => {
+        if (data !== 'resume') return
+        if (job.type === 'load') self.postMessage({ type: 'ready' })
+        else self.postMessage(new Uint8Array(job.width * job.height * 3 * job.count))
+      }
+    `,
+  }))
+  await page.evaluate(() => {
+    window.control = new BroadcastChannel('rife-test')
+    window.jobs = []
+    window.control.onmessage = ({ data }) => window.jobs.push(data)
+  })
+  return {
+    jobs: () => page.evaluate(() => window.jobs),
+    resume: () => page.evaluate(() => window.control.postMessage('resume')),
+  }
+}
+
+test('a pending RIFE load uses the latest count and reuses a matching render', async ({ page }) => {
+  const { jobs, resume } = await controlRife(page)
+  await page.locator('input[type=file]').setInputFiles(slidingGif())
+  const slider = page.getByLabel('插帧数量')
+  const download = page.locator('a.download')
+  await slider.fill('8')
+  await expect(download).toHaveAttribute('download', 'slide-0-3-plus8.gif')
+  await page.getByRole('button', { name: 'RIFE 4.25' }).click()
+  await expect.poll(jobs).toEqual([['load', undefined]])
+  await slider.fill('1')
+  await resume()
+  await expect.poll(jobs).toEqual([['load', undefined], ['infer', 1]])
+  await resume()
+  await expect(download).toHaveAttribute('download', 'slide-0-3-plus1.gif')
+  await expect(page.locator('.summary')).toContainText('5 帧 · 0.42 s')
+
+  await slider.fill('8')
+  await expect.poll(jobs).toHaveLength(3)
+  await slider.fill('5')
+  await slider.fill('8')
+  await expect.poll(jobs).toHaveLength(5)
+  await resume()
+  await expect(download).toHaveAttribute('download', 'slide-0-3-plus8.gif')
+  expect(await jobs()).toEqual([
+    ['load', undefined], ['infer', 1], ['infer', 8], ['model-count', 5], ['model-count', 8],
+  ])
+})
+
+for (const back of [false, true]) {
+  const sequence = back ? '1 → 8 → 1' : '1 → 8'
+  test(`RIFE export failure follows the actual count (${sequence})`, async ({ page }) => {
+    const { jobs, resume } = await controlRife(page)
+    // Fail one external export and hold the reply until the slider is in position.
+    await page.route(/\/worker(?:-[\w-]+\.js|\.ts)(?:\?.*)?$/, async route => {
+      const response = await route.fetch()
+      const setup = `{
+        const instantiate = WebAssembly.instantiate
+        WebAssembly.instantiate = async (...args) => {
+          const { instance } = await instantiate(...args)
+          const api = { ...instance.exports }
+          api.finish = external => {
+            api.finish = instance.exports.finish
+            api.finish(external)
+            return -1
+          }
+          return { instance: { exports: api } }
+        }
+        const send = self.postMessage.bind(self)
+        self.postMessage = (reply, ...args) => {
+          if (reply.type !== 'error') return send(reply, ...args)
+          const control = new BroadcastChannel('rife-test')
+          control.onmessage = ({ data }) => {
+            if (data !== 'deliver') return
+            control.close()
+            send(reply, ...args)
+          }
+          control.postMessage(['failed', reply.interpolation])
+        }
+      }\n`
+      await route.fulfill({ response, body: setup + await response.text() })
+    })
+    await page.locator('input[type=file]').setInputFiles(slidingGif())
+    const slider = page.getByLabel('插帧数量')
+    const download = page.locator('a.download')
+    await slider.fill('1')
+    await expect(download).toHaveAttribute('download', 'slide-0-3-plus1.gif')
+    await page.getByRole('button', { name: 'RIFE 4.25' }).click()
+    await expect.poll(jobs).toEqual([['load', undefined]])
+    await slider.fill('8')
+    await resume()
+    await expect.poll(jobs).toContainEqual(['infer', 8])
+    await resume()
+    await expect.poll(jobs).toHaveLength(3)
+    if (back) await slider.fill('1')
+    await page.evaluate(() => window.control.postMessage('deliver'))
+    if (back) {
+      await expect.poll(jobs).toContainEqual(['infer', 1])
+      await resume()
+      await expect(download).toHaveAttribute('download', 'slide-0-3-plus1.gif')
+    } else {
+      await expect(page.locator('.progress')).toContainText('导出失败')
+      await expect(download).toHaveCount(0)
+    }
+    expect(await jobs()).toEqual([
+      ['load', undefined], ['infer', 8], ['failed', 8], ...(back ? [['infer', 1]] : []),
+    ])
+  })
+}
+
+// Stop at ORT startup, after the model fetch has completed.
+async function openRife(page, runtime) {
+  await mockAdapter(page, true)
+  await page.route('**/models/*.onnx', route => route.fulfill({ body: Buffer.from([1]) }))
+  await page.route('**/ort-wasm-*.wasm', runtime)
+  await page.locator('input[type=file]').setInputFiles(slidingGif())
+  await page.getByLabel('插帧数量').fill('3')
+  await expect(page.locator('a.download')).toHaveAttribute('download', 'slide-0-3-plus3.gif')
+  const rife = page.getByRole('button', { name: 'RIFE 4.25' })
+  await rife.click()
+  return rife
+}
+
+test('switching clips, selecting standard or switching off cancels stalled ORT', async ({ page }) => {
+  let requests = 0
+  let release
+  const stalled = new Promise(resolve => { release = resolve })
+  try {
+    const rife = await openRife(page, async route => {
+      requests++
+      await stalled
+      await route.abort()
+    })
+    await expect.poll(() => requests).toBe(1)
+    await page.getByLabel('下一页').click()
+    await expect(page.locator('a.download')).toHaveAttribute('download', 'slide-0-0.gif')
+    await expect(page.locator('.summary')).toContainText('静图')
+    await page.getByLabel('上一页').click()
+    await expect.poll(() => requests).toBe(2)
+    await page.getByRole('button', { name: '标准', exact: true }).click()
+    await expect(page.locator('a.download')).toHaveAttribute('download', 'slide-0-3-plus3.gif')
+    await rife.click()
+    await expect.poll(() => requests).toBe(3)
+    await page.getByLabel('插帧数量').fill('0')
+    await expect(page.locator('a.download')).toHaveAttribute('download', 'slide-0-3.gif')
+  } finally {
+    release()
+  }
+})
+
+test('a failed model falls back at the latest count until explicitly retried', async ({ page }) => {
+  await mockAdapter(page, true)
+  let requests = 0
+  let release
+  const stalled = new Promise(resolve => { release = resolve })
+  await page.route('**/models/*.onnx', async route => {
+    requests++
+    await stalled
+    await route.abort()
+  })
+  await page.locator('input[type=file]').setInputFiles(slidingGif())
+  const slider = page.getByLabel('插帧数量')
+  const download = page.locator('a.download')
+  const rife = page.getByRole('button', { name: 'RIFE 4.25' })
+  await slider.fill('2')
+  await expect(download).toHaveAttribute('download', 'slide-0-3-plus2.gif')
+  try {
+    await rife.click()
+    await expect.poll(() => requests).toBe(1)
+    await slider.fill('5')
+    await slider.fill('6')
+  } finally {
+    release()
+  }
+  await expect(download).toHaveAttribute('download', 'slide-0-3-plus6.gif')
+  await expect(page.locator('.summary')).toContainText('10 帧')
+  await expect(page.locator('.engines button[aria-pressed=true]')).toHaveText('标准')
+  await expect(page.locator('.seam')).toContainText('已使用标准插帧')
+  await slider.fill('4')
+  await expect(download).toHaveAttribute('download', 'slide-0-3-plus4.gif')
+  expect(requests).toBe(1)
+  await rife.click()
+  await expect.poll(() => requests).toBe(2)
+  await expect(page.locator('.seam')).toContainText('已使用标准插帧')
+  await page.getByRole('button', { name: '标准', exact: true }).click()
+  await expect(download).toHaveAttribute('download', 'slide-0-3-plus4.gif')
+  await expect(page.locator('.seam')).not.toContainText('已使用标准插帧')
+})
+
+test('retrying the same model retries a failed ORT backend', async ({ page }) => {
+  let requests = 0
+  const rife = await openRife(page, route => {
+    requests++
+    return route.abort()
+  })
+  await expect(page.locator('.seam')).toContainText('已使用标准插帧')
+  const first = requests
+  expect(first).toBeGreaterThan(0)
+  await rife.click()
+  await expect.poll(() => requests).toBeGreaterThan(first)
+  await expect(page.locator('.seam')).toContainText('已使用标准插帧')
+  await expect(page.locator('a.download')).toHaveAttribute('download', 'slide-0-3-plus3.gif')
+})
+
 test('seam controls preview and download the latest interpolation only', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   const input = page.locator('input[type=file]')

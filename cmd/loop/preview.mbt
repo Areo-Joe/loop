@@ -168,13 +168,83 @@ fn preview_hint(cols : Int32, notice : String) -> String {
 }
 
 ///|
+/// In raw mode Ctrl+C arrives as a key. Cancelling the losing task
+/// also stops the child process owned by run_rife's task group.
+async fn wait_for_preview(
+  load : async () -> (@lib.LoopClip, String),
+  next : async () -> Key,
+  pending : @queue.Queue[Key],
+) -> Result[(@lib.LoopClip, String), Key] {
+  @async.any([
+    () => Ok(load()),
+    () => {
+      for ;; {
+        match next() {
+          Back | Quit as key => return Err(key)
+          Enter | Save as key => pending.push(key)
+          Interpolate | Digit(0..<=8) as key => {
+            // Earlier copy/save commands still need the current clip.
+            if pending.is_empty() {
+              return Err(key)
+            }
+            pending.push(key)
+          }
+          _ => ()
+        }
+      }
+    },
+  ])
+}
+
+///|
+/// Fold a burst of adjustments before launching another helper. Enter and
+/// Save bind to the settings at the point they were pressed.
+async fn adjust_preview(
+  first : Key,
+  current : @lib.Interpolation,
+  previous : @lib.Interpolation,
+  pending : @queue.Queue[Key],
+  next : async () -> Key,
+) -> Result[(@lib.Interpolation, @lib.Interpolation), Key] {
+  let mut option = current
+  let mut enabled = previous
+  for key = first {
+    match key {
+      Back | Quit => return Err(key)
+      Interpolate => option = if option is Off { enabled } else { Off }
+      Digit(0) => option = Off
+      Digit(n) if n <= 8 => {
+        enabled = Fixed(n)
+        option = enabled
+      }
+      Enter | Save => {
+        pending.push(key)
+        break
+      }
+      Tick => break
+      _ => ()
+    }
+    if option is Off || pending.peek() is Some(Enter | Save) {
+      break
+    }
+    continue match pending.pop() {
+        Some(key) => key
+        None => next()
+      }
+  }
+  Ok((option, enabled))
+}
+
+///|
 async fn preview_loop(
   report : @lib.LoopAnalysis,
   index : Int32,
   keys : Keyboard,
   terminal : Terminal,
   initial : @lib.Interpolation,
-) -> (Key, @lib.LoopClip) {
+) -> (Key, @lib.LoopClip?) {
+  let program = @env.get_env_var("LOOP_RIFE").unwrap_or("")
+  let pending : @queue.Queue[Key] = @queue.Queue([])
   let mut option = initial
   let mut enabled : @lib.Interpolation = if initial is Off {
     Auto
@@ -186,27 +256,55 @@ async fn preview_loop(
       keys.tty.write(@utf8.encode("\u001b[2J\u001b[H正在计算接缝…"))
     }
     let mut notice = ""
-    let clip = report.clip(index, interpolate=option) catch {
+    async fn load() -> (@lib.LoopClip, String) {
+      native_clip(report, index, option, program~)
+    }
+    let prepared = try {
+      if program.is_empty() || option is Off {
+        Ok(load())
+      } else {
+        wait_for_preview(load, () => keys.next(), pending)
+      }
+    } catch {
       Failure::Failure(message) if option is Fixed(_) => {
         option = Off
         notice = message
-        report.clip(index)
+        Ok((report.clip(index), ""))
       }
       err => raise err
     }
-    let status = match option {
-      Off => if notice.is_empty() { "" } else { "  插帧已关闭" }
-      Auto => "  自动补 \{clip.added} 帧"
-      Fixed(_) => "  补 \{clip.added} 帧"
-    }
-    match play_clip(clip, index, keys, terminal, status, notice) {
-      Interpolate => option = if option is Off { enabled } else { Off }
-      Digit(0) => option = Off
-      Digit(n) => {
-        enabled = Fixed(n)
-        option = enabled
+    let action = match prepared {
+      Err(key) => key
+      Ok((clip, engine)) => {
+        let status = match option {
+          Off => if notice.is_empty() { "" } else { "  插帧已关闭" }
+          Auto => "  自动补 \{clip.added} 帧"
+          Fixed(_) => "  补 \{clip.added} 帧"
+        }
+        let status = if engine.is_empty() {
+          status
+        } else {
+          status + "  " + engine
+        }
+        match play_clip(clip, index, keys, terminal, status, notice, pending) {
+          Save => return (Save, Some(clip))
+          key => key
+        }
       }
-      key => return (key, clip)
+    }
+    match
+      adjust_preview(action, option, enabled, pending, () => {
+        if program.is_empty() {
+          Tick
+        } else {
+          keys.next(timeout=80)
+        }
+      }) {
+      Err(key) => return (key, None)
+      Ok((mode, remembered)) => {
+        option = mode
+        enabled = remembered
+      }
     }
   }
 }
@@ -219,6 +317,7 @@ async fn play_clip(
   terminal : Terminal,
   status : String,
   initial_notice : String,
+  pending : @queue.Queue[Key],
 ) -> Key {
   let frames = clip.frames
   let tty = keys.tty
@@ -280,7 +379,9 @@ async fn play_clip(
       tty.write(bytes)
       let delay = frame.playback_ms()
       let resize = for ;; {
-        let key = if frames.length() == 1 {
+        let key = if pending.pop() is Some(key) {
+          key
+        } else if frames.length() == 1 {
           keys.next()
         } else {
           let wait = (delay - (@async.now() - start).to_int()).max(1)

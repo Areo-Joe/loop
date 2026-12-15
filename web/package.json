@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "models": "node scripts/models.mjs",
     "bench": "node scripts/bench.mjs",
     "dev": "node scripts/build.mjs && vite",
     "build": "node scripts/build.mjs && tsc --noEmit && vite build",
@@ -11,6 +12,7 @@
   },
   "dependencies": {
     "@solidjs/web": "2.0.5",
+    "onnxruntime-web": "1.31.1",
     "solid-js": "2.0.5"
   },
   "devDependencies": {

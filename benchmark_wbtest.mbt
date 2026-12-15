@@ -94,6 +94,7 @@ fn reconstruction_error(
       }),
     }
     let report : LoopAnalysis = {
+      seam: None,
       frames: order.map(i => frames[i]),
       delays: times,
       frame_count: 5,

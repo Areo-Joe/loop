@@ -27,6 +27,8 @@ jobs:
       - run: moon update
       - run: npm ci
         working-directory: web
+      - run: npm run models
+        working-directory: web
       - run: npm run build
         working-directory: web
       - name: Test the production build

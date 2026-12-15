@@ -32,7 +32,7 @@ async fn choose_loop(
 ) -> @lib.LoopClip? {
   if isatty(0) == 0 {
     guard read_number(report, None) is Some(index) else { return None }
-    return Some(report.clip(index, interpolate=interpolation))
+    return Some(text_clip(report, index, interpolation))
   }
   if isatty(1) == 0 {
     show_rows(report.matches, 0, report.matches.length())

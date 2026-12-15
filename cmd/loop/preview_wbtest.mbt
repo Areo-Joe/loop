@@ -1,4 +1,113 @@
 ///|
+async test "leaving or adjusting a pending preview cancels the loader and retains the key" {
+  for key in [Key::Back, Quit, Digit(0), Digit(3), Interpolate] {
+    let mut cancelled = false
+    let result = @async.with_timeout(1000, () => {
+      wait_for_preview(
+        () => {
+          defer {
+            cancelled = @async.is_being_cancelled()
+          }
+          @async.sleep(5000)
+          fail("preview should have been cancelled")
+        },
+        () => {
+          @async.pause()
+          key
+        },
+        @queue.Queue([]),
+      )
+    })
+    assert_true(cancelled)
+    match (key, result) {
+      (Back, Err(Back)) | (Quit, Err(Quit)) | (Interpolate, Err(Interpolate)) =>
+        ()
+      (Digit(n), Err(Digit(m))) => assert_eq(n, m)
+      _ => fail("unexpected preview action")
+    }
+  }
+}
+
+///|
+async test "340s switches straight to off and keeps save for the original clip" {
+  let keys : @queue.Queue[Key] = @queue.Queue([Digit(4), Digit(0), Save])
+  let pending = @queue.Queue([])
+  let result = adjust_preview(Digit(3), Fixed(2), Fixed(2), pending, () => {
+    keys.pop().unwrap()
+  })
+  assert_true(result is Ok((Off, Fixed(4))))
+  assert_true(keys.pop() is Some(Save))
+  assert_true(pending.is_empty())
+}
+
+///|
+async test "rapid counts stop at the next copy or save, including buffered keys" {
+  let pending : @queue.Queue[Key] = @queue.Queue([
+    Digit(4),
+    Enter,
+    Digit(6),
+    Save,
+  ])
+  let result = adjust_preview(Digit(3), Fixed(2), Fixed(2), pending, () => {
+    fail("must drain buffered changes before reading more input")
+  })
+  assert_true(result is Ok((Fixed(4), Fixed(4))))
+  assert_true(pending.to_array() is [Enter, Digit(6), Save])
+  let live = @queue.Queue([])
+  let keys : @queue.Queue[Key] = @queue.Queue([Digit(5), Digit(6), Save])
+  let latest = adjust_preview(Digit(3), Auto, Auto, live, () => {
+    keys.pop().unwrap()
+  })
+  assert_true(latest is Ok((Fixed(6), Fixed(6))))
+  assert_true(live.to_array() is [Save])
+}
+
+///|
+async test "early copy and save shortcuts survive asynchronous preview loading" {
+  let clip = test_report().clip(0)
+  let keys : @queue.Queue[Key] = @queue.Queue([Resize, Enter, Digit(3), Save])
+  let pending = @queue.Queue([])
+  let result = wait_for_preview(
+    () => {
+      @async.pause()
+      (clip, "RIFE")
+    },
+    () => {
+      if keys.pop() is Some(key) {
+        return key
+      }
+      @async.sleep(5000)
+      fail("keyboard listener should have been cancelled")
+    },
+    pending,
+  )
+  assert_true(result is Ok((_, "RIFE")))
+  assert_true(pending.to_array() is [Enter, Digit(3), Save])
+}
+
+///|
+async test "missing helper falls back without losing planned frames" {
+  let header = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff"
+  let black = b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00"
+  let white = b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00"
+  let report = @lib.analyze_gif(header + black + white + black + b";")
+  let (clip, status) = native_clip(
+    report,
+    0,
+    Fixed(2),
+    program="/missing/loop-ai",
+  )
+  assert_true(status.contains("标准插帧"))
+  assert_eq(clip.added, 2)
+  assert_eq(
+    clip.export_gif(),
+    report.clip(0, interpolate=Fixed(2)).export_gif(),
+  )
+  let (_, off) = native_clip(report, 0, Off, program="/missing/loop-ai")
+  assert_eq(off, "")
+}
+
+///|
 test "copy notices keep preview controls visible and fit narrow terminals" {
   assert_true(preview_hint(80, "").contains("Enter 复制"))
   for notice in ["已复制 GIF 到剪贴板", "复制 GIF 失败"] {

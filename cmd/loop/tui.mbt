@@ -289,7 +289,7 @@ async fn browse(
       eprintln("无法启动全屏界面，已切换到文本模式。")
       ignore(
         read_number(report, Some("复制 GIF 到剪贴板"), on_copy=i => {
-          println(copy_selected(report.clip(i, interpolate=interpolation)))
+          println(copy_selected(text_clip(report, i, interpolation)))
         }),
       )
       return None
@@ -333,7 +333,7 @@ async fn browse(
         }
         match
           preview_loop(report, selected, keys, terminal.unwrap(), interpolation) {
-          (Save, clip) => return Some(clip)
+          (Save, Some(clip)) => return Some(clip)
           (Quit, _) => return None
           _ => ()
         }

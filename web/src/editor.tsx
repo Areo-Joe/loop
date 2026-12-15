@@ -3,6 +3,7 @@ import { Icon } from './icons'
 import { defaults, type Reply, type Request, type Settings } from './api'
 import { Preview, type Movie } from './preview'
 import { SortMenu } from './sort-menu'
+import type { RifeVersion } from './rife'
 
 type Analysis = Extract<Reply, { type: 'matches' }>
 type Props = { file: File; close: () => void; change: () => void; reject: (message: string) => void }
@@ -18,7 +19,9 @@ export function Editor(props: Props) {
   const [index, setIndex] = createSignal(0)
   const [source, setSource] = createSignal(false)
   const [speed, setSpeed] = createSignal(1)
-  const [result, setResult] = createSignal<Movie & { added: number; duration: number }>()
+  const [result, setResult] = createSignal<Movie & { added: number; duration: number; fallback?: string }>()
+  const [model, setModel] = createSignal<RifeVersion | null>(null)
+  const [modelFailure, setModelFailure] = createSignal('')
   const original: Movie = {
     url: URL.createObjectURL(props.file),
     gif: props.file,
@@ -58,8 +61,9 @@ export function Editor(props: Props) {
   let worker: Worker | undefined
   let timeout: number | undefined
   let output: string | undefined
-  let wanted = { index: 0, interpolation: 0 }
+  let wanted = { index: 0, interpolation: 0, model: model() }
   let encoding: typeof wanted | undefined
+  let cancelling = false
   function discard() {
     if (output) URL.revokeObjectURL(output)
     output = undefined
@@ -76,16 +80,39 @@ export function Editor(props: Props) {
     worker?.postMessage(message)
   }
   function encode() {
+    cancelling = false
     encoding = wanted
-    post({ type: 'encode', ...wanted })
+    const { index, interpolation, model } = wanted
+    post({
+      type: 'encode',
+      index,
+      interpolation,
+      model: model && interpolation
+        ? new URL('./models/rife_v' + model + '.onnx', document.baseURI).href
+        : undefined,
+    })
   }
-  function select(next: number, extra = wanted.interpolation) {
+  function isWanted(index: number, interpolation: number, model: RifeVersion | null) {
+    return index === wanted.index && interpolation === wanted.interpolation && model === wanted.model
+  }
+  function select(next: number, extra = wanted.interpolation, choice?: RifeVersion | null) {
     if (next < 0 || next >= count()) return
     setSource(false)
-    if (next === wanted.index && extra === wanted.interpolation && !problem()) return
+    const version = choice === undefined ? wanted.model : choice
+    if (choice !== undefined || next !== wanted.index) setModelFailure('')
+    if (isWanted(next, extra, version) && !problem()) return
+    if (!cancelling && encoding?.model && encoding.interpolation) {
+      if (extra && encoding.model === version && encoding.index === next) {
+        post({ type: 'model-count', count: extra })
+      } else {
+        cancelling = true
+        post({ type: 'cancel-model' })
+      }
+    }
     setProblem('')
     discard()
-    wanted = { index: next, interpolation: extra }
+    wanted = { index: next, interpolation: extra, model: version }
+    setModel(version)
     setInterpolation(extra)
     setIndex(next)
     if (!encoding) encode()
@@ -105,8 +132,22 @@ export function Editor(props: Props) {
     }
     instance.onmessage = ({ data }: MessageEvent<Reply>) => {
       if (worker !== instance) return
-      // Coalesce rapid selection and slider changes. Discard stale failures too.
-      if (encoding && encoding !== wanted) {
+      if (data.type === 'model-error') {
+        // A failed model stays off until an explicit engine choice. Changing
+        // the frame count during initialization must not restart the timeout.
+        if (!cancelling) {
+          wanted = { ...wanted, model: null }
+          setModel(null)
+          setModelFailure(data.message)
+        }
+        encode()
+        return
+      }
+      // A pending load may have adopted a new count. Compare values so that
+      // moving the slider away and back can also reuse a completed result.
+      const stale = encoding && 'interpolation' in data && data.interpolation !== null &&
+        !isWanted(encoding.index, data.interpolation, encoding.model)
+      if (data.type === 'cancelled' || stale) {
         encode()
         return
       }
@@ -138,7 +179,7 @@ export function Editor(props: Props) {
     setSource(false)
     setIndex(0)
     setProblem('')
-    wanted = { index: 0, interpolation: wanted.interpolation }
+    wanted = { ...wanted, index: 0 }
     timeout = window.setTimeout(() => start(next), 180)
   }
   onCleanup(() => {
@@ -207,7 +248,9 @@ export function Editor(props: Props) {
                     fallback={
                       <>
                         <span class="loader" />
-                        {report() ? '正在生成循环 GIF…' : '正在匹配相似帧…'}
+                        {!report() ? '正在匹配相似帧…' : interpolation() && model()
+                          ? '正在运行 RIFE ' + model() + '，首次加载可能稍慢…'
+                          : '正在生成循环 GIF…'}
                       </>
                     }
                   >
@@ -260,6 +303,24 @@ export function Editor(props: Props) {
                 />
                 <b>{interpolation()} 帧</b>
               </label>
+              <Show when={interpolation() > 0}>
+                <div class="segment engines" role="group" aria-label="插帧引擎">
+                  <For each={[null, '4.25', '4.26'] as const}>
+                    {(version) => (
+                      <button
+                        type="button"
+                        aria-pressed={model() === version ? 'true' : 'false'}
+                        onClick={() => select(index(), interpolation(), version)}
+                      >
+                        {version ? 'RIFE ' + version : '标准'}
+                      </button>
+                    )}
+                  </For>
+                </div>
+                <Show when={result()?.added && (modelFailure() || result()?.fallback)}>
+                  <small role="status">{modelFailure() || result()?.fallback}，已使用标准插帧</small>
+                </Show>
+              </Show>
               <Show when={interpolation() > 0 && result()?.added === 0}>
                 <small role="status">首尾画面相同，无需插帧</small>
               </Show>
@@ -293,7 +354,9 @@ export function Editor(props: Props) {
               onClick={() => {
                 setSpeed(1)
                 setInterpolation(0)
-                wanted = { index: 0, interpolation: 0 }
+                setModel(null)
+                setModelFailure('')
+                wanted = { index: 0, interpolation: 0, model: null }
                 update(defaults)
               }}
             >

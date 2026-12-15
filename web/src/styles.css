@@ -684,6 +684,18 @@ dialog {
   margin-top: 8px;
   font-size: 13px;
 }
+.engines {
+  margin-top: 12px;
+}
+.engines button {
+  flex: 1;
+  padding-inline: 4px;
+  white-space: nowrap;
+}
+.engines button:focus-visible {
+  outline: 2px solid var(--yellow);
+  outline-offset: -3px;
+}
 .download small {
   font-size: 13px;
   border-left: 1px solid #63551a66;

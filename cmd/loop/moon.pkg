@@ -23,6 +23,7 @@ import {
   "moonbitlang/core/compress/zlib",
   "moonbitlang/core/encoding/base64",
   "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/queue",
 }
 
 pkgtype(kind: "executable")
@@ -36,6 +37,7 @@ options(
     "tui.mbt": [ "native" ],
     "tui_wbtest.mbt": [ "native" ],
     "preview.mbt": [ "native" ],
+    "rife.mbt": [ "native" ],
     "preview_wbtest.mbt": [ "native" ],
   },
 )

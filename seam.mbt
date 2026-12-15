@@ -77,6 +77,101 @@ pub fn LoopAnalysis::clip(
   index : Int32,
   interpolate~ : Interpolation = Off,
 ) -> LoopClip raise {
+  self.plan_clip(index, interpolate~).render()
+}
+
+///|
+/// Plan timing once, then let an asynchronous host supply the missing
+/// frames. The normal renderer stays lazy, including on the fallback path.
+pub struct ClipPlan {
+  added : Int32
+  width : Int32
+  height : Int32
+  priv original : LoopClip
+  priv span : Int32
+  priv hold : Int32
+  priv fallback : (Int32) -> Array[Canvas]
+}
+
+///|
+/// The source frames and delays belong to one analysis. Cache just the last
+/// seam, keyed by its frame bounds since callers can reorder matches.
+priv struct SeamMotion {
+  first : Int32
+  last : Int32
+  estimate : Int32?
+  cadence : Int32
+  render : (Int32) -> Array[Canvas]
+}
+
+///|
+fn LoopAnalysis::seam_motion(
+  self : LoopAnalysis,
+  first : Int32,
+  last : Int32,
+  auto~ : Bool,
+) -> SeamMotion? {
+  if self.seam is Some(motion) && motion.first == first && motion.last == last {
+    return Some(motion)
+  }
+  self.seam = None
+  let a = self.frames[last]
+  let b = self.frames[first]
+  let neighbors = if last - first < 2 {
+    None
+  } else {
+    let before = self.frames[last - 1]
+    let after = self.frames[first + 1]
+    // Holds can turn two poses into three or more frames. Matching the
+    // same pair again supplies no independent direction or speed.
+    if (before == a || before == b) && (after == b || after == a) {
+      None
+    } else {
+      Some((estimate_flow(a, before), estimate_flow(b, after)))
+    }
+  }
+  if neighbors is None && auto {
+    return None
+  }
+  let shaded = shaded_seam(a, b)
+  // Without a neighbor to predict large displacements, use the full
+  // search radius at the coarsest level even on small canvases.
+  let wide = shaded && neighbors is None
+  let flow = estimate_flow(a, b, neighbor?=neighbors.map(pair => pair.0), wide~)
+  let back = estimate_flow(b, a, neighbor?=neighbors.map(pair => pair.1), wide~)
+  refine_reverse(a, b, flow, back)
+  refine_reverse(b, a, back, flow)
+  let paths = tracks(flow, back, a, b, neighbors, shaded~, reverse=false)
+  let tail_delay = ticks(self.delays[last - 1])
+  let head_delay = ticks(self.delays[first])
+  let estimate = if neighbors is Some((tail, head)) && !paths.is_empty() {
+    crossing_ticks(flow, paths, tail, head, tail_delay, head_delay)
+  } else {
+    None
+  }
+  // Only the forward tracks vote on timing. Both directions render.
+  paths.append(tracks(back, flow, a, b, neighbors, shaded~, reverse=true))
+  let motion : SeamMotion = {
+    first,
+    last,
+    estimate,
+    cadence: tail_delay.max(head_delay),
+    render: if !paths.is_empty() && shaded {
+      count => warp_seam(a, b, paths, count, flow, back)
+    } else {
+      count => interpolate_seam(a, b, paths, count)
+    },
+  }
+  self.seam = Some(motion)
+  Some(motion)
+}
+
+///|
+pub fn LoopAnalysis::plan_clip(
+  self : LoopAnalysis,
+  index : Int32,
+  interpolate~ : Interpolation,
+) -> ClipPlan raise {
   guard self.matches.get(index) is Some(pair) else {
     raise Failure("候选序号超出范围")
   }
@@ -84,12 +179,21 @@ pub fn LoopAnalysis::clip(
     raise Failure("手动插帧数量必须在 1 到 8 之间")
   }
   let frames = self.preview_frames(index)
-  let original : LoopClip = {
+  let source : LoopClip = {
     pair,
     frames: frames[:],
     added: 0,
     duration_ms: pair.duration_ms,
     playback_ms: pair.playback_ms,
+  }
+  let original : ClipPlan = {
+    width: frames[0].width,
+    height: frames[0].height,
+    original: source,
+    added: 0,
+    span: 0,
+    hold: 0,
+    fallback: _ => [],
   }
   if interpolate is Off ||
     frames.length() < 2 ||
@@ -114,39 +218,11 @@ pub fn LoopAnalysis::clip(
     }
     raise Failure("插帧画面过大，请减少插帧数或降低分辨率")
   }
-  let neighbors = if frames.length() < 3 {
-    None
-  } else {
-    let before = self.frames[last - 1]
-    let after = self.frames[first + 1]
-    // Holds can turn two poses into three or more frames. Matching the
-    // same pair again supplies no independent direction or speed.
-    if (before == a || before == b) && (after == b || after == a) {
-      None
-    } else {
-      Some((estimate_flow(a, before), estimate_flow(b, after)))
-    }
-  }
-  if neighbors is None && interpolate is Auto {
+  guard self.seam_motion(first, last, auto=interpolate is Auto) is Some(motion) else {
     return original
   }
-  let shaded = shaded_seam(a, b)
-  // Without a neighbor to predict large displacements, use the full
-  // search radius at the coarsest level even on small canvases.
-  let wide = shaded && neighbors is None
-  let flow = estimate_flow(a, b, neighbor?=neighbors.map(pair => pair.0), wide~)
-  let back = estimate_flow(b, a, neighbor?=neighbors.map(pair => pair.1), wide~)
-  refine_reverse(a, b, flow, back)
-  refine_reverse(b, a, back, flow)
-  let paths = tracks(flow, back, a, b, neighbors, shaded~, reverse=false)
   let delay = ticks(self.delays[last])
-  let tail_delay = ticks(self.delays[last - 1])
-  let head_delay = ticks(self.delays[first])
-  let estimate = if neighbors is Some((tail, head)) && !paths.is_empty() {
-    crossing_ticks(flow, paths, tail, head, tail_delay, head_delay)
-  } else {
-    None
-  }
+  let estimate = motion.estimate
   let count = match interpolate {
     Off => return original
     Fixed(n) => n
@@ -159,12 +235,10 @@ pub fn LoopAnalysis::clip(
       (intervals - 1).min((16777216L / area).to_int())
     }
   }
-  // Only the forward tracks vote on timing. Both directions render.
-  paths.append(tracks(back, flow, a, b, neighbors, shaded~, reverse=true))
   let steps = count + 1
   // Keep any excess delay on the real last frame. Without a usable
   // estimate, limit each new frame to the cadence of the neighbors.
-  let fallback = delay.min(steps * tail_delay.max(head_delay))
+  let fallback = delay.min(steps * motion.cadence)
   let transition = match estimate {
     Some(time) if (time + delay / 2) / delay <= 9 => time
     _ => fallback
@@ -172,12 +246,80 @@ pub fn LoopAnalysis::clip(
   // At least two ticks per step avoids short-delay clamping in GIF players.
   let span = transition.clamp(min=steps * 2, max=65535)
   let hold = (delay - span).max(0)
-  let extra = if !paths.is_empty() && shaded {
-    warp_seam(a, b, paths, count, flow, back)
-  } else {
-    interpolate_seam(a, b, paths, count)
+  {
+    original: source,
+    width,
+    height,
+    added: count,
+    span,
+    hold,
+    fallback: motion.render,
   }
+}
+
+///|
+/// Packed RGB, last retained frame followed by first. Keep alpha seams
+/// in the built-in renderer and bound the host's inference buffers.
+pub fn ClipPlan::rgb_pair(self : ClipPlan) -> Bytes? {
+  guard self.added > 0 else { return None }
+  let source = self.original.frames
+  let a = source[source.length() - 1]
+  let b = source[0]
+  let size = a.width * a.height
+  guard size <= 1048576 &&
+    a.width <= 2048 &&
+    a.height <= 2048 &&
+    !a.rows.any(row => row.contains(transparent)) &&
+    !b.rows.any(row => row.contains(transparent)) else {
+    return None
+  }
+  let bytes = FixedArray::make(size * 6, b'\x00')
+  let mut i = 0
+  for frame in [a, b] {
+    for row in frame.rows {
+      for p in row {
+        bytes[i] = (p >> 16).to_byte()
+        bytes[i + 1] = (p >> 8).to_byte()
+        bytes[i + 2] = p.to_byte()
+        i += 3
+      }
+    }
+  }
+  Some(Bytes::from_array(bytes))
+}
+
+///|
+/// Accept exactly one packed RGB image per planned time, in playback order.
+pub fn ClipPlan::render(self : ClipPlan, rgb? : Bytes) -> LoopClip raise {
+  let count = self.added
+  let width = self.width
+  let height = self.height
+  if rgb is Some(bytes) && bytes.length() != width * height * 3 * count {
+    raise Failure("插帧数据长度错误")
+  }
+  guard count > 0 else { return self.original }
+  let frames = self.original.frames.to_owned()
+  let extra = match rgb {
+    None => (self.fallback)(count)
+    Some(bytes) =>
+      Array::makei(count, k => {
+        FixedArray::makei(height, y => {
+          FixedArray::makei(width, x => {
+            let i = ((k * height + y) * width + x) * 3
+            (bytes[i].to_int() << 16) |
+            (bytes[i + 1].to_int() << 8) |
+            bytes[i + 2].to_int()
+          })
+        })
+      })
+  }
+  let pair = self.original.pair
+  let steps = count + 1
+  let span = self.span
+  let hold = self.hold
   let tail = frames.length() - 1
+  let encoded = frames[tail].delay_ms / 10
+  let delay = ticks(encoded)
   for i in 0..<steps {
     let delay_ms = ((i + 1) * span / steps - i * span / steps) * 10
     if i == 0 {
@@ -190,8 +332,7 @@ pub fn LoopAnalysis::clip(
     pair,
     frames: frames[:],
     added: count,
-    duration_ms: pair.duration_ms +
-    (span + hold - self.delays[last]).to_int64() * 10L,
+    duration_ms: pair.duration_ms + (span + hold - encoded).to_int64() * 10L,
     // The replaced tail may have had a short encoded delay. All new
     // intervals are at least two ticks and play at their encoded duration.
     playback_ms: pair.playback_ms + (span + hold - delay).to_int64() * 10L,

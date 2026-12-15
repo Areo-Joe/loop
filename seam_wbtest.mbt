@@ -24,6 +24,7 @@ fn sliding_square(
   })
   {
     frames,
+    seam: None,
     frame_count: 5,
     delays: [6, 6, 6, 6, 6],
     matches: [
@@ -35,6 +36,88 @@ fn sliding_square(
         similarity: 90.0,
       },
     ],
+  }
+}
+
+///|
+test "external RGB uses retained endpoints and preserves timing and fallback" {
+  let report = sliding_square()
+  let plan = report.plan_clip(0, interpolate=Fixed(3))
+  let size = plan.width * plan.height * 3
+  let pair = plan.rgb_pair().unwrap()
+  assert_eq(pair.length(), 2 * size)
+  let left = (12 * plan.width + 12) * 3
+  assert_eq(pair[left:left + 3].to_owned(), b"\xff\x70\x20")
+  assert_eq(pair[size + left:size + left + 3].to_owned(), b"\x22\x33\x44")
+  let right = (12 * plan.width + 20) * 3
+  assert_eq(pair[size + right:size + right + 3].to_owned(), b"\xff\x70\x20")
+  let rgb = b"\x12\x34\x56".repeat(size / 3) + pair
+  let external = plan.render(rgb~)
+  let stock = report.clip(0, interpolate=Fixed(3))
+  assert_eq(external.duration_ms, stock.duration_ms)
+  assert_eq(external.playback_ms, stock.playback_ms)
+  assert_eq(
+    external.frames.map(f => f.delay_ms),
+    stock.frames.map(f => f.delay_ms),
+  )
+  for i in 0..<4 {
+    assert_eq(external.frames[i].rows, stock.frames[i].rows)
+  }
+  assert_eq(external.frames[4].pixel(0, 0), 0x123456)
+  assert_eq(external.frames[5].rows, stock.frames[3].rows)
+  assert_eq(external.frames[6].rows, stock.frames[0].rows)
+  assert_eq(plan.render().export_gif(), stock.export_gif())
+  for bad in [pair, rgb + b"\x00"] {
+    let clip = Some(plan.render(rgb=bad)) catch { _ => None }
+    assert_true(clip is None)
+  }
+}
+
+///|
+test "one motion estimate serves standard and external plans at different counts" {
+  let report = sliding_square()
+  let saved = report.plan_clip(0, interpolate=Fixed(1))
+  let motion = report.seam.unwrap()
+  for mode in [Fixed(3), Auto, Off, Fixed(8), Fixed(1)] {
+    let clip = report.clip(0, interpolate=mode)
+    let fresh = sliding_square().clip(0, interpolate=mode)
+    assert_true(physical_equal(report.seam.unwrap(), motion))
+    assert_eq(clip.export_gif(), fresh.export_gif())
+    assert_eq(clip.playback_ms, fresh.playback_ms)
+  }
+  // Replacing a match at the same index must not reuse the old motion.
+  let other : LoopMatch = {
+    ..report.matches[0],
+    start: 1,
+    duration_ms: 180L,
+    playback_ms: 180L,
+  }
+  report.matches[0] = other
+  let next = report.plan_clip(0, interpolate=Fixed(2))
+  assert_false(physical_equal(report.seam.unwrap(), motion))
+  let fresh = sliding_square()
+  fresh.matches[0] = other
+  assert_eq(
+    next.render().export_gif(),
+    fresh.clip(0, interpolate=Fixed(2)).export_gif(),
+  )
+  // Evicting the cached seam must not invalidate an outstanding host plan.
+  assert_eq(
+    saved.render().export_gif(),
+    sliding_square().clip(0, interpolate=Fixed(1)).export_gif(),
+  )
+}
+
+///|
+test "skip host interpolation for disabled, identical or transparent endpoints" {
+  assert_true(sliding_square().plan_clip(0, interpolate=Off).rgb_pair() is None)
+  for report in [sliding_square(alpha=true), sliding_square(last=20)] {
+    let plan = report.plan_clip(0, interpolate=Fixed(2))
+    assert_true(plan.rgb_pair() is None)
+    assert_eq(
+      plan.render().export_gif(),
+      report.clip(0, interpolate=Fixed(2)).export_gif(),
+    )
   }
 }
 
@@ -235,6 +318,7 @@ test "diagonal motion respects partial tiles, uneven input delays and a nonzero 
   }
   // Both neighbors move 1 pixel per 30 ms, with different frame delays.
   let report : LoopAnalysis = {
+    seam: None,
     frame_count: 6,
     frames: [-10, 8, 9, -3, 0, 2].map(pose),
     matches: [
@@ -273,7 +357,9 @@ test "manual interpolation preserves a deliberate final hold and the loop durati
   assert_eq(report.clip(0, interpolate=Auto).added, 0)
   // Even without a velocity estimate, hold on the original image, not on
   // the intermediate frames.
-  report.frames[1] = report.frames[0]
-  let fallback = report.clip(0, interpolate=Fixed(3))
+  let paused = sliding_square(next=20)
+  paused.delays[3] = 500
+  paused.matches[0] = report.matches[0]
+  let fallback = paused.clip(0, interpolate=Fixed(3))
   assert_eq(fallback.frames.map(f => f.delay_ms), [60, 60, 60, 4820, 60, 60, 60])
 }

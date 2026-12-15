@@ -16,6 +16,7 @@ pub struct LoopAnalysis {
   matches : Array[LoopMatch]
   priv frames : Array[Canvas]
   priv delays : Array[Int32]
+  priv mut seam : SeamMotion?
 }
 
 ///|
@@ -57,7 +58,13 @@ pub fn analyze_gif(
   }
   let count = gif.images.length()
   if count <= min_frames {
-    return { frame_count: count, matches: [], frames: [], delays: [], }
+    return {
+      frame_count: count,
+      matches: [],
+      frames: [],
+      delays: [],
+      seam: None,
+    }
   }
   let frames = render_frames(gif, data)
   let starts : Array[Int64] = [0L]
@@ -110,7 +117,7 @@ pub fn analyze_gif(
       }
     })
   }
-  { frame_count: count, matches, frames, delays: gif.delays, }
+  { frame_count: count, matches, frames, delays: gif.delays, seam: None, }
 }
 
 ///|

@@ -5,6 +5,8 @@ target
 .mooncakes/
 .moonagent/
 web/node_modules/
+web/native/node_modules/
+web/public/models/*.onnx
 web/dist/
 web/test-results/
 web/playwright-report/

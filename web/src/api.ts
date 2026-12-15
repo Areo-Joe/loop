@@ -6,7 +6,9 @@ export type Settings = {
 
 export type Request =
   | { type: 'analyze'; file: File; settings: Settings }
-  | { type: 'encode'; index: number; interpolation: number }
+  | { type: 'cancel-model' }
+  | { type: 'model-count'; count: number }
+  | { type: 'encode'; index: number; interpolation: number; model?: string }
 
 export type Timeline = {
   width: number
@@ -27,8 +29,18 @@ export type Timeline = {
 }
 
 export type Reply =
+  | { type: 'cancelled' }
+  | { type: 'model-error'; message: string }
   | { type: 'matches'; frames: number; pairs: Float64Array; timeline: Timeline }
-  | { type: 'gif'; gif: Blob; added: number; duration: number; timeline: Timeline }
-  | { type: 'error'; message: string }
+  | {
+      type: 'gif'
+      gif: Blob
+      interpolation: number // Requested count. Identical endpoints can still yield zero added frames.
+      added: number
+      duration: number
+      timeline: Timeline
+      fallback?: string
+    }
+  | { type: 'error'; message: string; interpolation: number | null }
 
 export const defaults: Settings = { threshold: 90, minFrames: 1, sort: 'gap' }

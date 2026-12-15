@@ -4,6 +4,7 @@
 priv struct Session {
   mut input : Bytes
   mut report : @loop.LoopAnalysis?
+  mut plan : @loop.ClipPlan?
   mut output : Bytes
   mut added : Int32
   mut duration : Double
@@ -13,6 +14,7 @@ priv struct Session {
 let session : Session = {
   input: b"",
   report: None,
+  plan: None,
   output: b"",
   added: 0,
   duration: 0.0,
@@ -58,6 +60,7 @@ pub fn output() -> Bytes {
 #export_name("analyze")
 pub fn analyze(threshold : Double, min_frames : Int32, order : Int32) -> Int32 {
   session.report = None
+  session.plan = None
   session.output = b""
   let report = @loop.analyze_gif(
     session.input,
@@ -96,6 +99,7 @@ pub fn field(index : Int32, column : Int32) -> Double {
 ///|
 #export_name("encode")
 pub fn encode(index : Int32, extra : Int32) -> Int32 {
+  session.plan = None
   session.output = b""
   let mode : @loop.Interpolation = match extra {
     -1 => Auto
@@ -105,6 +109,38 @@ pub fn encode(index : Int32, extra : Int32) -> Int32 {
   let clip = session.report.unwrap().clip(index, interpolate=mode) catch {
       _ => return -1
     }
+  store(clip)
+}
+
+///|
+/// Hand off only the two endpoints, retaining the timing and lazy fallback.
+/// The worker consumes this plan exactly once with finish().
+#export_name("prepare")
+pub fn prepare(index : Int32, extra : Int32) -> Int32 {
+  session.output = b""
+  session.plan = None
+  let plan = session.report.unwrap().plan_clip(index, interpolate=Fixed(extra)) catch {
+      _ => return -1
+    }
+  session.plan = Some(plan)
+  guard plan.rgb_pair() is Some(pair) else { return 0 }
+  session.output = pair
+  plan.added
+}
+
+///|
+#export_name("finish")
+pub fn finish(external : Int32) -> Int32 {
+  guard session.plan is Some(plan) else { return -1 }
+  session.plan = None
+  session.output = b""
+  let rgb = if external == 1 { Some(session.input) } else { None }
+  let clip = plan.render(rgb?) catch { _ => return -1 }
+  store(clip)
+}
+
+///|
+fn store(clip : @loop.LoopClip) -> Int32 {
   session.added = clip.added
   session.duration = clip.playback_ms.to_double()
   session.output = clip.export_gif() catch { _ => return -1 }

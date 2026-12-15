@@ -29,7 +29,7 @@ fn[T] exit_with_error(err : Error) -> T {
 
 ///|
 #cfg(target="native")
-let usage = "查找相似帧对。↑↓ 选择，←→ 翻页，Enter 预览，再按 Enter 复制 GIF 到剪贴板，s 保存到 ~/Pictures/loop/，Esc 返回。预览时 i 切换插帧，0 关闭，1–8 指定补帧数。"
+let usage = "查找相似帧对。↑↓ 选择，←→ 翻页，Enter 预览，再按 Enter 复制 GIF 到剪贴板，s 保存到 ~/Pictures/loop/，Esc 返回。预览时 i 切换插帧，0 关闭，1–8 指定补帧数。将 LOOP_RIFE 设为本机 loop-ai 可执行文件路径可试用 RIFE 插帧。"
 
 ///|
 #cfg(target="wasm")
