@@ -146,7 +146,7 @@ fn candidate_table(
   let gap = column("间隔/帧", pairs.map(p => (p.end - p.start).to_string()))
   let short_gap = column("间隔", gap.values)
   let score = column("相似度", pairs.map(p => similarity_text(p.similarity)))
-  let time = column("时长 ms", pairs.map(p => p.duration_ms.to_string()))
+  let time = column("时长 ms", pairs.map(p => p.playback_ms.to_string()))
   let span = column("保留帧", pairs.map(p => "\{p.start}–\{p.end-1}"))
   table_lines(
     [
@@ -230,9 +230,9 @@ fn list_screen(
     ["  跳至 #\{jump}    Backspace 删除", "跳至 #\{jump}", "#\{jump}"]
   } else {
     [
-      "  #\{selected+1}   保留 \{pair.start}–\{pair.end-1} 帧，共 \{pair.end-pair.start} 帧    \{pair.duration_ms} ms",
-      " #\{selected+1}   \{pair.start} → \{pair.end}   \{pair.duration_ms} ms",
-      "#\{selected+1}  \{pair.duration_ms} ms",
+      "  #\{selected+1}   保留 \{pair.start}–\{pair.end-1} 帧，共 \{pair.end-pair.start} 帧    \{pair.playback_ms} ms",
+      " #\{selected+1}   \{pair.start} → \{pair.end}   \{pair.playback_ms} ms",
+      "#\{selected+1}  \{pair.playback_ms} ms",
       "#\{selected+1}",
     ]
   }

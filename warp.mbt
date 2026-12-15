@@ -31,8 +31,9 @@ fn shaded_seam(a : Canvas, b : Canvas) -> Bool {
 }
 
 ///|
-/// An unchanged edge provides evidence of zero motion. Leave featureless
-/// areas free so an object can cross empty space between the two poses.
+/// A stationary edge can have palette noise between frames. Compare the
+/// temporal change with local contrast rather than requiring exact RGB.
+/// Leave flat areas free so a subject can move through empty space.
 fn stationary_nodes(
   a : Canvas,
   b : Canvas,
@@ -44,21 +45,22 @@ fn stationary_nodes(
   FixedArray::makei(cols * rows, k => {
     let cx = k % cols * 8
     let cy = k / cols * 8
-    let color = a[cy.min(h - 1)][cx.min(w - 1)]
-    let mut textured = false
+    let mut change = 0
+    let mut contrast = 0
     // Check the entire support of the bilinear basis at this node.
     for y in (cy - 8).max(0)..<(cy + 8).min(h) {
       for x in (cx - 8).max(0)..<(cx + 8).min(w) {
         let p = a[y][x]
-        if p != b[y][x] {
-          return false
+        change += pixel_distance(p, b[y][x])
+        if x > (cx - 8).max(0) {
+          contrast += pixel_distance(p, a[y][x - 1])
         }
-        if p != color {
-          textured = true
+        if y > (cy - 8).max(0) {
+          contrast += pixel_distance(p, a[y - 1][x])
         }
       }
     }
-    textured
+    contrast > 0 && change * 4 <= contrast
   })
 }
 
@@ -75,6 +77,20 @@ fn warp_grid(
   steps : Int32,
 ) -> (FixedArray[Int32], FixedArray[Int32], FixedArray[Bool]) {
   let size = cols * rows
+  // With one well-supported displacement and no fixed edges, the smoothness
+  // problem has a constant solution. Starting from zero and stopping after
+  // twelve iterations can shorten a lone track enough to lose the subject.
+  if paths.length() > 1 && !stationary.contains(true) {
+    let dx = paths[0].dx
+    let dy = paths[0].dy
+    if paths.all(p => p.confidence >= 80 && p.dx == dx && p.dy == dy) {
+      return (
+        FixedArray::make(size, dx * 64),
+        FixedArray::make(size, dy * 64),
+        stationary,
+      )
+    }
+  }
   let weight = FixedArray::make(size, 0.0)
   let dx = FixedArray::make(size, 0.0)
   let dy = FixedArray::make(size, 0.0)
@@ -157,6 +173,153 @@ fn sample_bilinear(frame : Canvas, x : Int32, y : Int32) -> Int32 {
 }
 
 ///|
+/// Foreground evidence grows with motion up to one tile.
+fn Motion::motion_weight(self : Motion) -> Int32 {
+  self.gain * self.dx.abs().max(self.dy.abs()).min(8) / 8
+}
+
+///|
+/// Only bias the blend where the samples actually disagree. Preserve
+/// binary alpha and the exact time weights when both sources agree.
+fn visible_mix(
+  p : Int32,
+  q : Int32,
+  step : Int32,
+  steps : Int32,
+  bias : Int32,
+) -> Int32 {
+  if p == transparent || q == transparent || bias == 0 {
+    return mix_rgb(p, q, step, steps)
+  }
+  let conflict = (pixel_distance(p, q) - 24).clamp(min=0, max=96)
+  let skew = bias.clamp(min=-100, max=100) * conflict / 120
+  let left = (steps - step) * (100 + skew)
+  let right = step * (100 - skew)
+  mix_rgb(p, q, right, left + right)
+}
+
+///|
+/// When the two warped colors disagree, prefer the endpoint with
+/// stronger moving-foreground evidence. Average the four adjacent
+/// blocks at each grid node for a soft mask across block boundaries.
+fn foreground_bias(
+  forward : Flow,
+  back : Flow,
+  cols : Int32,
+  rows : Int32,
+) -> FixedArray[Int32] {
+  FixedArray::makei(cols * rows, k => {
+    let x = k % cols * 8
+    let y = k / cols * 8
+    let mut bias = 0
+    for j in 0..<2 {
+      for i in 0..<2 {
+        let u = x + i * 8 - 4
+        let v = y + j * 8 - 4
+        bias += forward.at(u, v).motion_weight() - back.at(u, v).motion_weight()
+      }
+    }
+    bias / 4
+  })
+}
+
+///|
+/// Check a tile around the projected point too. A single matching
+/// color is common in dithered textures and along thin stationary edges.
+fn uniform_background(
+  frame : Canvas,
+  x : Int32,
+  y : Int32,
+  color : Int32,
+) -> Bool {
+  if frame[y][x] != color {
+    return false
+  }
+  for j in (y - 4).max(0)..<(y + 5).min(frame.length()) {
+    for i in (x - 4).max(0)..<(x + 5).min(frame[j].length()) {
+      if frame[j][i] != color {
+        return false
+      }
+    }
+  }
+  true
+}
+
+///|
+/// Where a warped neighborhood aligns worse than the unshifted pair,
+/// reduce its influence. Deciding per pixel would speckle the edges.
+/// Sample the same inverse map used to render, including strain limits.
+fn warp_rejection(
+  a : Canvas,
+  b : Canvas,
+  gx : FixedArray[Int32],
+  gy : FixedArray[Int32],
+  cols : Int32,
+  step : Int32,
+  steps : Int32,
+) -> FixedArray[Int32] {
+  let w = a[0].length()
+  let h = a.length()
+  // Allow six levels of quantization noise per RGB channel.
+  let noise = 18
+  FixedArray::makei(gx.length(), k => {
+    let cx = k % cols * 8
+    let cy = k / cols * 8
+    // Check all four pixel parities separately so an improvement on
+    // adjacent pixels cannot hide a damaged one-pixel edge.
+    let mut loss = 0
+    let mut groups = 0
+    for phase in 0..<4 {
+      let mut direct = 0
+      let mut warped = 0
+      let mut samples = 0
+      let left = (cx - 5).max(0) + phase % 2
+      let top = (cy - 5).max(0) + phase / 2
+      for y = top; y < (cy + 6).min(h); y = y + 2 {
+        for x = left; x < (cx + 6).min(w); x = x + 2 {
+          let i = y / 8 * cols + x / 8
+          let dx = warp_offset(gx, i, cols, x % 8, y % 8)
+          let dy = warp_offset(gy, i, cols, x % 8, y % 8)
+          let u = x * 64 - dx * step / steps
+          let v = y * 64 - dy * step / steps
+          let p = sample_bilinear(a, u, v)
+          let q = sample_bilinear(b, u + dx, v + dy)
+          let mut baseline = pixel_distance(a[y][x], b[y][x])
+          let error = pixel_distance(p, q)
+          // A moving subject can cross an otherwise empty background.
+          // Check the area it vacated in B and the area it will cover in
+          // A before attributing the mismatch to a moving silhouette.
+          if error > noise && baseline <= noise {
+            let ax = ((u + 32) >> 6).clamp(min=0, max=w - 1)
+            let ay = ((v + 32) >> 6).clamp(min=0, max=h - 1)
+            let bx = ((u + dx + 32) >> 6).clamp(min=0, max=w - 1)
+            let by = ((v + dy + 32) >> 6).clamp(min=0, max=h - 1)
+            if uniform_background(b, ax, ay, b[y][x]) &&
+              uniform_background(a, bx, by, a[y][x]) {
+              let leaving = pixel_distance(a[ay][ax], b[ay][ax])
+              let entering = pixel_distance(a[by][bx], b[by][bx])
+              baseline = baseline.max(leaving.max(entering).min(error))
+            }
+          }
+          direct += baseline
+          warped += error
+          samples += 1
+        }
+      }
+      let margin = noise * samples
+      // Average only the penalties. Taking the maximum lets a single
+      // outlier suppress a small moving subject.
+      if samples > 0 {
+        let reject = (warped - direct - margin) * 100 / (direct + margin + 1)
+        loss += reject.max(0)
+        groups += 1
+      }
+    }
+    (loss / groups.max(1)).min(100)
+  })
+}
+
+///|
 /// Gather from both endpoints for every output pixel. No holes, conflicting
 /// pixel ownership or integer jumps between independently translated tiles.
 fn warp_seam(
@@ -164,6 +327,8 @@ fn warp_seam(
   b : Canvas,
   paths : Array[Track],
   count : Int32,
+  forward : Flow,
+  back : Flow,
 ) -> Array[Canvas] {
   let w = a[0].length()
   let h = a.length()
@@ -171,12 +336,14 @@ fn warp_seam(
   let rows = (h + 7) / 8 + 1
   let steps = count + 1
   let stationary = stationary_nodes(a, b, cols, rows)
+  let visibility = foreground_bias(forward, back, cols, rows)
   Array::makei(count, index => {
     let step = index + 1
     let (gx, gy, pinned) = warp_grid(paths, cols, rows, stationary, step, steps)
     refine_warp(a, b, gx, gy, cols, pinned, step, steps)
     limit_strain(gx, cols, rows, pinned)
     limit_strain(gy, cols, rows, pinned)
+    let rejection = warp_rejection(a, b, gx, gy, cols, step, steps)
     FixedArray::makei(h, y => {
       FixedArray::makei(w, x => {
         let i = y / 8 * cols + x / 8
@@ -186,7 +353,14 @@ fn warp_seam(
         let v = y * 64 - dy * step / steps
         let p = sample_bilinear(a, u, v)
         let q = sample_bilinear(b, u + dx, v + dy)
-        mix_rgb(p, q, step, steps)
+        let bias = warp_offset(visibility, i, cols, x % 8, y % 8)
+        let moved = visible_mix(p, q, step, steps, bias)
+        let reject = warp_offset(rejection, i, cols, x % 8, y % 8)
+        if reject > 0 {
+          mix_rgb(moved, mix_rgb(a[y][x], b[y][x], step, steps), reject, 100)
+        } else {
+          moved
+        }
       })
     })
   })

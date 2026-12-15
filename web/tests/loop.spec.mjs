@@ -74,6 +74,42 @@ test('pick a local file, switch clips and download the selected animation', asyn
   expect(unexpected).toEqual([])
 })
 
+test('quality keeps all candidates and avoids a reversal at an identical pose', async ({ page }) => {
+  const writer = gifenc.GIFEncoder()
+  const palette = [30, 40, 50, 60, 70, 80].map(v => [v, v, v])
+  for (const [i, index] of [2, 3, 0, 1, 2, 5, 4, 3, 2].entries()) {
+    // The final retained frame of the smooth candidate plays for 100 ms.
+    writer.writeFrame(new Uint8Array(48).fill(index), 8, 6, { palette, delay: i === 3 ? 10 : 100 })
+  }
+  writer.finish()
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'ramp.gif', mimeType: 'image/gif', buffer: Buffer.from(writer.bytes()),
+  })
+  await page.getByLabel('最低相似度').fill('100')
+  await expect(page.locator('.pair')).toHaveCount(4)
+  await expect(page.locator('.pair').first()).toContainText('0 → 8')
+  await page.getByLabel('排序方式').selectOption('quality')
+  await expect(page.locator('.pair').first()).toContainText('0 → 4')
+  await expect(page.locator('.pair')).toHaveCount(4)
+  await expect(page.locator('a.download')).toHaveAttribute('download', 'ramp-0-3.gif')
+})
+
+test('short GIF delays show the same playback time before and after interpolation', async ({ page }) => {
+  const writer = gifenc.GIFEncoder()
+  const palette = [60, 80, 100, 120].map(v => [v, v, v])
+  for (const index of [2, 3, 0, 1, 2]) {
+    writer.writeFrame(new Uint8Array(48).fill(index), 8, 6, { palette, delay: 10 })
+  }
+  writer.finish()
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'short.gif', mimeType: 'image/gif', buffer: Buffer.from(writer.bytes()),
+  })
+  await expect(page.locator('.pair').first()).toContainText('0.40 s')
+  await expect(page.locator('.summary')).toContainText('4 帧 · 0.40 s')
+  await page.getByLabel('插帧数量').fill('1')
+  await expect(page.locator('.summary')).toContainText('5 帧 · 0.40 s')
+})
+
 test('threshold, sorting, pagination, no matches, reset and replacement', async ({ page }) => {
   const input = page.locator('input[type=file]')
   await input.setInputFiles(gif())

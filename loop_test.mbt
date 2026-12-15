@@ -49,6 +49,78 @@ test "all non-adjacent matches, half-open duration, longest first on ties" {
 }
 
 ///|
+fn ramp_frames() -> Array[@images.Paletted] {
+  [50, 60, 30, 40, 50, 80, 70, 60, 50].map(v => {
+    let c = v.to_byte()
+    patch(0, [0, 0], [{ r: c, g: c, b: c, a: 255, }, @color.white])
+  })
+}
+
+///|
+test "quality picks the continuous ramp over a longer reversal without dropping matches" {
+  let frames = ramp_frames()
+  let data = animation(frames, Array::make(frames.length(), 6), [])
+  let gap = @loop.find_loops(data, threshold=100)
+  let quality = @loop.find_loops(data, threshold=100, sort=Quality)
+  assert_eq((gap[0].start, gap[0].end), (0, 8))
+  assert_eq((quality[0].start, quality[0].end), (0, 4))
+  let a = gap.map(p => (p.start, p.end))
+  let b = quality.map(p => (p.start, p.end))
+  a.sort()
+  b.sort()
+  assert_eq(a, b)
+  assert_true(quality.all(p => p.similarity == 100.0))
+}
+
+///|
+test "quality uses playback timing for short delays and preserves original GIF ticks" {
+  let frames = ramp_frames()
+  for delay in [0, 1, 10] {
+    let data = animation(frames, [10, 10, 10, delay, 10, 10, 10, 10, 10], [])
+    let report = @loop.analyze_gif(data, threshold=100, sort=Quality)
+    let pair = report.matches[0]
+    assert_eq((pair.start, pair.end), (0, 4))
+    assert_eq(@gif.decode_all(report.export_gif(0)).delays, [10, 10, 10, delay])
+  }
+}
+
+///|
+test "playback time includes short delays without rewriting untouched GIF ticks" {
+  let frames = ramp_frames()[:5].to_owned()
+  for delay in [0, 1, 2, 10] {
+    let data = animation(frames, Array::make(5, delay), [])
+    let report = @loop.analyze_gif(data, threshold=100)
+    let pair = report.matches[0]
+    let effective = if delay == 2 { 20L } else { 100L }
+    assert_eq(pair.duration_ms, 40L * delay.to_int64())
+    assert_eq(pair.playback_ms, 4L * effective)
+    let modes : Array[@loop.Interpolation] = [Off, Fixed(1)]
+    for mode in modes {
+      let clip = report.clip(0, interpolate=mode)
+      let gif = @gif.decode_all(clip.export_gif())
+      assert_eq(gif.delays[:3].to_owned(), [delay, delay, delay])
+      let mut raw = 0L
+      let mut playback = 0L
+      for i, frame in clip.frames {
+        raw += gif.delays[i].to_int64() * 10L
+        playback += frame.playback_ms().to_int64()
+      }
+      assert_eq(clip.duration_ms, raw)
+      assert_eq(clip.playback_ms, playback)
+      // Only a 20 ms tail needs more time for two 20 ms intervals.
+      assert_eq(
+        playback,
+        if mode is Fixed(_) && delay == 2 {
+          100L
+        } else {
+          4L * effective
+        },
+      )
+    }
+  }
+}
+
+///|
 test "defaults filter at 90 percent and rank larger gaps first" {
   let black = patch(0, [0, 0], [@color.black, @color.white])
   // Compared with black, these greys score 90.20% and 89.80%.

@@ -16,6 +16,7 @@ pub struct FrameView {
   // private fields
 }
 pub fn FrameView::pixel(Self, Int32, Int32) -> Int32
+pub fn FrameView::playback_ms(Self) -> Int32
 
 pub(all) enum Interpolation {
   Off
@@ -37,6 +38,7 @@ pub struct LoopClip {
   frames : ArrayView[FrameView]
   added : Int32
   duration_ms : Int64
+  playback_ms : Int64
 }
 pub fn LoopClip::export_gif(Self) -> Bytes raise
 
@@ -45,11 +47,13 @@ pub struct LoopMatch {
   end : Int32
   similarity : Double
   duration_ms : Int64
+  playback_ms : Int64
 }
 
 pub(all) enum SortOrder {
   Similarity
   Gap
+  Quality
 }
 
 // Type aliases

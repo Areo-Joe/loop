@@ -4,7 +4,7 @@ import type { Request, Reply, Timeline } from './api'
 interface Engine {
   memory: WebAssembly.Memory
   input(length: number): number
-  analyze(threshold: number, minFrames: number, byScore: number): number
+  analyze(threshold: number, minFrames: number, order: number): number
   count(): number
   field(index: number, column: number): number
   encode(index: number, interpolation: number): number
@@ -105,7 +105,7 @@ async function analyze({ file, settings }: Extract<Request, { type: 'analyze' }>
   const frames = api.analyze(
     settings.threshold,
     settings.minFrames,
-    Number(settings.sort === 'similarity'),
+    { gap: 0, similarity: 1, quality: 2 }[settings.sort],
   )
   if (frames < 0) invalid()
   const pairs = new Float64Array(api.count() * 4)

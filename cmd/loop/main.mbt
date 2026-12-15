@@ -73,7 +73,7 @@ fn analyze_input() -> (String, @lib.LoopAnalysis, @lib.Interpolation)? raise {
       @argparse.OptionArg(
         "sort",
         default_values=["gap"],
-        about="降序排列依据，similarity 按相似度，gap 按帧间隔",
+        about="排序依据，gap 按帧间隔，similarity 按相似度，quality 优先运动衔接自然的片段",
       ),
       @argparse.OptionArg(
         "threshold",
@@ -96,7 +96,8 @@ fn analyze_input() -> (String, @lib.LoopAnalysis, @lib.Interpolation)? raise {
   let sort : @lib.SortOrder = match args.values["sort"][0] {
     "similarity" => Similarity
     "gap" => Gap
-    _ => raise Failure("--sort 可选 similarity 或 gap")
+    "quality" => Quality
+    _ => raise Failure("--sort 可选 gap、similarity 或 quality")
   }
   let threshold = @string.parse_double(args.values["threshold"][0]) catch {
     _ => raise Failure("--threshold 必须是 0 到 100 之间的数值")
@@ -137,7 +138,7 @@ fn show_rows(
     let m = matches[i]
     let percent = (m.similarity * 100.0).to_int().to_double() / 100.0
     println(
-      "\{i + 1}\t\{m.start}\t\{m.end}\t\{m.end - m.start}\t\{percent}%\t\{m.duration_ms}\t\{m.start}–\{m.end - 1}",
+      "\{i + 1}\t\{m.start}\t\{m.end}\t\{m.end - m.start}\t\{percent}%\t\{m.playback_ms}\t\{m.start}–\{m.end - 1}",
     )
   }
 }

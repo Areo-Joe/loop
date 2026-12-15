@@ -243,8 +243,8 @@ async fn play_clip(
     let mut cached = 0
     let title = fit_label(
       [
-        " #\{index+1}   \{span}\{status}   \{clip.duration_ms} ms   \{mode}",
-        "#\{index+1}  \{span}\{status}  \{clip.duration_ms} ms",
+        " #\{index+1}   \{span}\{status}   \{clip.playback_ms} ms   \{mode}",
+        "#\{index+1}  \{span}\{status}  \{clip.playback_ms} ms",
         "#\{index+1}  \{span}\{status}",
         "#\{index+1}\{status}",
         "#\{index+1}",
@@ -278,7 +278,7 @@ async fn play_clip(
         }
       }
       tty.write(bytes)
-      let delay = if frame.delay_ms == 0 { 100 } else { frame.delay_ms }
+      let delay = frame.playback_ms()
       let resize = for ;; {
         let key = if frames.length() == 1 {
           keys.next()

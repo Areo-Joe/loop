@@ -1,11 +1,13 @@
 ///|
 /// A loop keeps frames [start, end) in their original order. Frame end is
 /// the matching pose that start will replace on the next pass.
+/// duration_ms sums encoded delays. playback_ms is the 1× preview duration.
 pub struct LoopMatch {
   start : Int32
   end : Int32
   similarity : Double
   duration_ms : Int64
+  playback_ms : Int64
 }
 
 ///|
@@ -20,6 +22,7 @@ pub struct LoopAnalysis {
 pub(all) enum SortOrder {
   Similarity
   Gap
+  Quality
 }
 
 ///|
@@ -58,8 +61,10 @@ pub fn analyze_gif(
   }
   let frames = render_frames(gif, data)
   let starts : Array[Int64] = [0L]
-  for delay in gif.delays {
-    starts.push(starts[starts.length() - 1] + delay.to_int64() * 10L)
+  let playback : Array[Int64] = [0L]
+  for i, delay in gif.delays {
+    starts.push(starts[i] + delay.to_int64() * 10L)
+    playback.push(playback[i] + ticks(delay).to_int64() * 10L)
   }
   let channels = gif.config.width.to_double() *
     gif.config.height.to_double() *
@@ -74,32 +79,37 @@ pub fn analyze_gif(
           end,
           similarity,
           duration_ms: starts[end] - starts[start],
+          playback_ms: playback[end] - playback[start],
         })
       }
     }
   }
-  matches.sort_by(fn(a, b) {
-    if sort is Gap {
-      let by_gap = (b.end - b.start).compare(a.end - a.start)
-      if by_gap != 0 {
-        return by_gap
+  if sort is Quality && matches.length() > 1 {
+    rank_continuity(matches, frames, gif.delays)
+  } else {
+    matches.sort_by(fn(a, b) {
+      if sort is Gap {
+        let by_gap = (b.end - b.start).compare(a.end - a.start)
+        if by_gap != 0 {
+          return by_gap
+        }
       }
-    }
-    let by_score = b.similarity.compare(a.similarity)
-    if by_score != 0 {
-      return by_score
-    }
-    let by_duration = b.duration_ms.compare(a.duration_ms)
-    if by_duration != 0 {
-      return by_duration
-    }
-    let by_start = a.start.compare(b.start)
-    if by_start != 0 {
-      by_start
-    } else {
-      a.end.compare(b.end)
-    }
-  })
+      let by_score = b.similarity.compare(a.similarity)
+      if by_score != 0 {
+        return by_score
+      }
+      let by_duration = b.duration_ms.compare(a.duration_ms)
+      if by_duration != 0 {
+        return by_duration
+      }
+      let by_start = a.start.compare(b.start)
+      if by_start != 0 {
+        by_start
+      } else {
+        a.end.compare(b.end)
+      }
+    })
+  }
   { frame_count: count, matches, frames, delays: gif.delays, }
 }
 

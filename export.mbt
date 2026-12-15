@@ -133,7 +133,17 @@ fn fill_palette(
     }
   }
   colors.sort_by_key(rgb => (rgb >> shift) & 255)
-  let middle = colors.length() / 2
+  // For odd counts either side can take the median. Keep it with its
+  // nearer neighbor, so the last few merges don't tint an isolated edge.
+  let mut middle = colors.length() / 2
+  if colors.length() % 2 == 1 {
+    let lo = (colors[middle - 1] >> shift) & 255
+    let mid = (colors[middle] >> shift) & 255
+    let hi = (colors[middle + 1] >> shift) & 255
+    if mid - lo < hi - mid {
+      middle += 1
+    }
+  }
   fill_palette(colors.mut_view(end=middle), slots / 2, counts, palette, indices)
   fill_palette(
     colors.mut_view(start=middle),

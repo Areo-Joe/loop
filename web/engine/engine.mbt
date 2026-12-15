@@ -56,18 +56,18 @@ pub fn output() -> Bytes {
 
 ///|
 #export_name("analyze")
-pub fn analyze(
-  threshold : Double,
-  min_frames : Int32,
-  by_score : Int32,
-) -> Int32 {
+pub fn analyze(threshold : Double, min_frames : Int32, order : Int32) -> Int32 {
   session.report = None
   session.output = b""
   let report = @loop.analyze_gif(
     session.input,
     threshold~,
     min_frames~,
-    sort=if by_score == 1 { Similarity } else { Gap },
+    sort=match order {
+      1 => Similarity
+      2 => Quality
+      _ => Gap
+    },
   ) catch {
     _ => return -1
   }
@@ -89,7 +89,7 @@ pub fn field(index : Int32, column : Int32) -> Double {
     0 => pair.start.to_double()
     1 => pair.end.to_double()
     2 => pair.similarity
-    _ => pair.duration_ms.to_double()
+    _ => pair.playback_ms.to_double()
   }
 }
 
@@ -106,7 +106,7 @@ pub fn encode(index : Int32, extra : Int32) -> Int32 {
       _ => return -1
     }
   session.added = clip.added
-  session.duration = clip.duration_ms.to_double()
+  session.duration = clip.playback_ms.to_double()
   session.output = clip.export_gif() catch { _ => return -1 }
   session.output.length()
 }

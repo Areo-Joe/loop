@@ -26,7 +26,15 @@ fn sliding_square(
     frames,
     frame_count: 5,
     delays: [6, 6, 6, 6, 6],
-    matches: [{ start: 0, end: 4, duration_ms: 240L, similarity: 90.0, }],
+    matches: [
+      {
+        start: 0,
+        end: 4,
+        duration_ms: 240L,
+        playback_ms: 240L,
+        similarity: 90.0,
+      },
+    ],
   }
 }
 
@@ -39,6 +47,7 @@ test "motion-compensated seam reconstructs solid pixels on opaque and transparen
       assert_eq(clip.added, 3)
       assert_eq(clip.frames.length(), 7)
       assert_eq(clip.duration_ms, 420L)
+      assert_eq(clip.playback_ms, 420L)
       for i in 0..<3 {
         let left = 14 + i * 2
         let frame = clip.frames[4 + i]
@@ -138,24 +147,39 @@ test "a cut or single retained frame never triggers automatic interpolation" {
   }
   assert_eq(report.clip(0, interpolate=Auto).added, 0)
   report.delays[3] = 11
-  report.matches[0] = { ..report.matches[0], duration_ms: 290L, }
+  report.matches[0] = {
+    ..report.matches[0],
+    duration_ms: 290L,
+    playback_ms: 290L,
+  }
   let clip = report.clip(0, interpolate=Fixed(2))
   assert_eq(clip.duration_ms, 290L)
   assert_eq(clip.frames.map(f => f.delay_ms), [60, 60, 60, 30, 40, 40])
   assert_eq(clip.frames[4].pixel(0, 0), 0x555555)
   assert_eq(clip.frames[5].pixel(0, 0), 0xaaaaaa)
-  report.matches[0] = { ..report.matches[0], end: 1, duration_ms: 60L, }
+  report.matches[0] = {
+    ..report.matches[0],
+    end: 1,
+    duration_ms: 60L,
+    playback_ms: 60L,
+  }
   assert_eq(report.clip(0, interpolate=Fixed(3)).added, 0)
 }
 
 ///|
 test "a short seam without neighbors shares the final delay with a minimum of two ticks" {
   let report = sliding_square()
-  report.matches[0] = { ..report.matches[0], end: 2, duration_ms: 60L, }
+  report.matches[0] = {
+    ..report.matches[0],
+    end: 2,
+    duration_ms: 60L,
+    playback_ms: 160L,
+  }
   report.delays[1] = 0
   assert_eq(report.clip(0, interpolate=Auto).added, 0)
   let manual = report.clip(0, interpolate=Fixed(8))
   assert_eq(manual.duration_ms, 240L)
+  assert_eq(manual.playback_ms, 240L)
   assert_eq(@gif.decode_all(manual.export_gif()).delays, [
     6, 2, 2, 2, 2, 2, 2, 2, 2, 2,
   ])
@@ -213,7 +237,15 @@ test "diagonal motion respects partial tiles, uneven input delays and a nonzero 
   let report : LoopAnalysis = {
     frame_count: 6,
     frames: [-10, 8, 9, -3, 0, 2].map(pose),
-    matches: [{ start: 1, end: 5, duration_ms: 240L, similarity: 95.0, }],
+    matches: [
+      {
+        start: 1,
+        end: 5,
+        duration_ms: 240L,
+        playback_ms: 240L,
+        similarity: 95.0,
+      },
+    ],
     delays: [1, 3, 6, 9, 6, 6],
   }
   let clip = report.clip(0, interpolate=Auto)
@@ -228,9 +260,14 @@ test "diagonal motion respects partial tiles, uneven input delays and a nonzero 
 test "manual interpolation preserves a deliberate final hold and the loop duration" {
   let report = sliding_square()
   report.delays[3] = 500
-  report.matches[0] = { ..report.matches[0], duration_ms: 5180L, }
+  report.matches[0] = {
+    ..report.matches[0],
+    duration_ms: 5180L,
+    playback_ms: 5180L,
+  }
   let clip = report.clip(0, interpolate=Fixed(3))
   assert_eq(clip.duration_ms, 5180L)
+  assert_eq(clip.playback_ms, 5180L)
   assert_eq(clip.frames.map(f => f.delay_ms), [60, 60, 60, 4820, 60, 60, 60])
   assert_eq(@gif.decode_all(clip.export_gif()).delays, [6, 6, 6, 482, 6, 6, 6])
   assert_eq(report.clip(0, interpolate=Auto).added, 0)

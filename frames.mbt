@@ -6,12 +6,28 @@ type Canvas = FixedArray[FixedArray[Int32]]
 let transparent = -1
 
 ///|
+/// Browser playback treats zero and one centisecond as ten. Keep the
+/// original GIF delay for export and use this rule for preview and scoring.
+fn ticks(delay : Int32) -> Int32 {
+  if delay < 2 {
+    10
+  } else {
+    delay
+  }
+}
+
+///|
 /// A read-only view of a displayed GIF frame after composition.
 pub struct FrameView {
   width : Int32
   height : Int32
   delay_ms : Int32
   priv rows : Canvas
+}
+
+///|
+pub fn FrameView::playback_ms(self : FrameView) -> Int32 {
+  ticks(self.delay_ms / 10) * 10
 }
 
 ///|

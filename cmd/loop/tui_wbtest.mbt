@@ -134,6 +134,19 @@ fn test_report() -> @lib.LoopAnalysis raise {
 }
 
 ///|
+test "the table and selection detail use playback time for short delays" {
+  let header = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff"
+  let delay = b"\x21\xf9\x04\x00\x01\x00\x00\x00"
+  let pixel = b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00"
+  let report = @lib.analyze_gif(header + (delay + pixel).repeat(5) + b";")
+  assert_eq(report.matches[0].duration_ms, 40L)
+  let table = candidate_table(report.matches[:], 0, 72)
+  assert_true(table[1].contains("400"))
+  let screen = @utf8.decode_lossy(list_screen(report, 0, 15, 80, ""))
+  assert_true(screen.contains("400 ms"))
+}
+
+///|
 test "an invalid jump is always visible, even without a status row" {
   let report = test_report()
   for rows in 1..<8 {

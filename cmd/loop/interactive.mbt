@@ -20,7 +20,7 @@ async fn select_loop(
     "，含插帧 \{clip.added} 帧"
   }
   println(
-    "已保存 \{saved}（\{clip.frames.length()} 帧\{added}，\{clip.duration_ms} ms）",
+    "已保存 \{saved}（\{clip.frames.length()} 帧\{added}，\{clip.playback_ms} ms）",
   )
 }
 

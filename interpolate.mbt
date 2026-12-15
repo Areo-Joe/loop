@@ -13,6 +13,65 @@ priv struct Track {
 }
 
 ///|
+/// An accidental long match can drag a whole region along with it when
+/// fitting a smooth field. Check adjacent source blocks, including ones
+/// with no reverse match. Small displacements and sprites stay independent.
+fn Motion::supported(self : Motion, flow : Flow, tile : Int32) -> Bool {
+  let size = self.dx.abs().max(self.dy.abs())
+  if size <= 8 {
+    return true
+  }
+  let col = tile % flow.cols
+  let row = tile / flow.cols
+  let tolerance = (size / 4).max(3)
+  let mut votes = 0
+  for y in (row - 1).max(0)..<(row + 2).min(flow.rows) {
+    for x in (col - 1).max(0)..<(col + 2).min(flow.cols) {
+      let j = y * flow.cols + x
+      let other = flow.tiles[j]
+      if j != tile &&
+        other.gain >= 20 &&
+        (other.dx - self.dx).abs() <= tolerance &&
+        (other.dy - self.dy).abs() <= tolerance {
+        votes += 1
+      }
+    }
+  }
+  votes >= (if size > 24 { 2 } else { 1 })
+}
+
+///|
+/// A change in illumination adds a similar offset to all three channels.
+/// Fit one offset for the entire translated patch, excluding unchanged
+/// background pixels. Reject changes of hue, texture or visibility.
+fn Track::lighting_change(self : Track, a : Canvas, b : Canvas) -> Bool {
+  let mut sum = 0L
+  let mut squares = 0L
+  let mut n = 0L
+  for y in self.y0..<self.y1 {
+    for x in self.x0..<self.x1 {
+      let p = a[y][x]
+      let q = b[y + self.dy][x + self.dx]
+      if p == q {
+        continue
+      }
+      if p == transparent || q == transparent {
+        return false
+      }
+      let r = (p >> 16) - (q >> 16)
+      let g = ((p >> 8) & 255) - ((q >> 8) & 255)
+      let blue = (p & 255) - (q & 255)
+      sum += (r + g + blue).to_int64()
+      squares += (r * r + g * g + blue * blue).to_int64()
+      n += 3L
+    }
+  }
+  // Subtracting the mean removes sum² / n of the squared error.
+  // Require the offset to explain at least 95% of the discrepancy.
+  n > 0L && 20L * sum * sum >= 19L * n * squares
+}
+
+///|
 fn tracks(
   flow : Flow,
   back : Flow,
@@ -28,7 +87,10 @@ fn tracks(
   for i, m in flow.tiles {
     let x = i % flow.cols * 8
     let y = i / flow.cols * 8
-    if !m.consistent(back, (x + 4).min(w - 1), (y + 4).min(h - 1)) {
+    let cx = (x + 4).min(w - 1)
+    let cy = (y + 4).min(h - 1)
+    let inverse = back.at(cx + m.dx, cy + m.dy)
+    if !m.consistent(inverse) {
       continue
     }
     let dx = if reverse { -m.dx } else { m.dx }
@@ -40,6 +102,12 @@ fn tracks(
     // Two uniform patches can exchange places with identical cost. Favor
     // the patch whose neighbors really do move in the proposed direction.
     let mut confidence = m.gain
+    let exact = m.dx == -inverse.dx && m.dy == -inverse.dy
+    let gain = m.gain.min(inverse.gain)
+    // Without independent motion, require an exact round trip. A
+    // consistent lighting change can account for a lower matching gain.
+    let mut verified = exact && gain >= 95
+    let mut check_light = exact && gain >= 80
     if neighbors is Some((tail, head)) {
       let prev = tail.at(sx + 4, sy + 4)
       let next = head.at(sx + dx + 4, sy + dy + 4)
@@ -49,11 +117,18 @@ fn tracks(
       if next.dx * dx + next.dy * dy > 0 {
         confidence += next.gain / 2
       }
-    }
-    // Apply rendering requirements before estimating the duration. In
-    // particular, a rejected long warp cannot justify an automatic bridge.
-    if shaded && dx.abs().max(dy.abs()) > 24 && confidence < 95 {
-      continue
+      // A repeated patch is a hold, so it supplies no direction. Any
+      // neighbor that actually changed must still agree with the track.
+      if (prev.difference > 0 && prev.projection(-dx, -dy) == 0) ||
+        (next.difference > 0 && next.projection(dx, dy) == 0) {
+        verified = false
+        check_light = false
+      } else if prev.difference > 0 && next.difference > 0 {
+        let aligned = exact && prev.projection(-next.dx, -next.dy) > 0
+        let adjacent = prev.gain.min(next.gain)
+        verified = gain >= 95 || (aligned && gain >= 80 && adjacent >= 95)
+        check_light = aligned && adjacent >= 80
+      }
     }
     let x0 = (sx - 2).max(0).max(-dx)
     let x1 = (sx + 10).min(w).min(w - dx)
@@ -63,6 +138,13 @@ fn tracks(
       continue
     }
     let path : Track = { tile: i, x0, x1, y0, y1, dx, dy, confidence, }
+    if shaded {
+      let weak_long = dx.abs().max(dy.abs()) > 24 && confidence < 95
+      if (weak_long || (!verified && !m.supported(flow, i))) &&
+        !(check_light && path.lighting_change(a, b)) {
+        continue
+      }
+    }
     if shaded || path.has_moving_pixels(a, b) {
       result.push(path)
     }

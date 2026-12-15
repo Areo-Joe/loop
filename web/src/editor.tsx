@@ -335,6 +335,7 @@ export function Editor(props: Props) {
               >
                 <option value="gap">间隔从大到小</option>
                 <option value="similarity">相似度从高到低</option>
+                <option value="quality">循环质量优先</option>
               </select>
               <Icon name="down" size={14} />
             </label>

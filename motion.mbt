@@ -104,6 +104,7 @@ fn match_tile(
   y : Int32,
   coarse : Flow?,
   neighbor : Flow?,
+  radius : Int32,
 ) -> Motion {
   let difference = patch_cost(src, dst, x, y, 0, 0, 76500)
   let mut best = difference
@@ -126,16 +127,7 @@ fn match_tile(
   }
   if difference > 0 {
     match coarse {
-      None =>
-        search(
-          0,
-          0,
-          if src[0].length().max(src.length()) > 24 {
-            12
-          } else {
-            6
-          },
-        )
+      None => search(0, 0, radius)
       Some(parent) => {
         let m = parent.at(x / 2, y / 2)
         // Refine the parent, but always check small local displacements.
@@ -191,20 +183,24 @@ fn estimate_flow(
   dst : Canvas,
   levels~ : Int32 = 3,
   neighbor? : Flow,
+  wide~ : Bool = false,
 ) -> Flow {
   let w = src[0].length()
   let h = src.length()
   let coarse = if levels > 0 && w.max(h) > 24 {
-    Some(estimate_flow(half_size(src), half_size(dst), levels=levels - 1))
+    Some(
+      estimate_flow(half_size(src), half_size(dst), levels=levels - 1, wide~),
+    )
   } else {
     None
   }
   let cols = (w + 7) / 8
   let rows = (h + 7) / 8
+  let radius = if wide || w.max(h) > 24 { 12 } else { 6 }
   let tiles = FixedArray::makei(cols * rows, i => {
     let x = (i % cols * 8 + 4).min(w - 1)
     let y = (i / cols * 8 + 4).min(h - 1)
-    match_tile(src, dst, x, y, coarse, neighbor)
+    match_tile(src, dst, x, y, coarse, neighbor, radius)
   })
   { cols, rows, tiles, }
 }
@@ -212,15 +208,25 @@ fn estimate_flow(
 ///|
 /// A round trip should return to the same patch. Only use vectors that
 /// improve both matches and agree to within two pixels.
-fn Motion::consistent(m : Motion, back : Flow, x : Int32, y : Int32) -> Bool {
-  if m.gain < 20 {
-    return false
-  }
-  let rev = back.at(x + m.dx, y + m.dy)
+fn Motion::consistent(m : Motion, rev : Motion) -> Bool {
+  m.gain >= 20 &&
   rev.gain >= 20 &&
   m.dx * rev.dx + m.dy * rev.dy < 0 &&
   (m.dx + rev.dx).abs() <= 2 &&
   (m.dy + rev.dy).abs() <= 2
+}
+
+///|
+/// A usable neighboring motion points within 45 degrees of the expected
+/// displacement. Compare dot and cross directly to avoid squaring them.
+fn Motion::projection(self : Motion, dx : Int32, dy : Int32) -> Int32 {
+  let dot = self.dx * dx + self.dy * dy
+  let cross = self.dx * dy - self.dy * dx
+  if self.gain >= 20 && dot > 0 && dot >= cross.abs() {
+    dot
+  } else {
+    0
+  }
 }
 
 ///|

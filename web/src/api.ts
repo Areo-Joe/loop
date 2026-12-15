@@ -1,7 +1,7 @@
 export type Settings = {
   threshold: number
   minFrames: number
-  sort: 'gap' | 'similarity'
+  sort: 'gap' | 'similarity' | 'quality'
 }
 
 export type Request =
